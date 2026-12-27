@@ -111,6 +111,8 @@ beside the diagram; the selected step's outgoing links appear there as a short
 pill on the diagram opens the link editor directly.
 Cards always show the model and effort in full, in the pane and in the SVG export:
 long names wrap and the row grows with them.
+A new workflow can start from a template (Feature, Bug fix, By complexity, Research) or blank.
+Templates never name a model, and the choice closes at the first edit so it cannot discard work.
 Support 8 role presets over the 3 semantic step kinds (`task`, `author`,
 `review`): Step, Builder, Reviewer, Orchestrator, Coordinator, Researcher,
 Scout, and Auditor. Presets materialize default instructions and allow attaching

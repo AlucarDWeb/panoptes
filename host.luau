@@ -2,6 +2,7 @@ local tern = require("tern")
 local workflow = require("./workflow")
 local storage = require("./storage")
 local editor = require("./editor")
+local templates = require("./templates")
 local carly = require("./carly-host")
 
 local requests = {}
@@ -96,15 +97,18 @@ local function add_slug(list, slug)
     table.sort(list)
 end
 
-local function starter()
-    return {
-        version = 2, title = "New workflow", entry = "step-1", separateAuthors = true,
-        steps = {
-            { id = "step-1", title = "Prepare", kind = "task" },
-            { id = "step-2", title = "Review", kind = "task" },
-        },
-        edges = { { id = "edge-1", from = "step-1", to = "step-2", outcome = "always" } },
-    }
+-- Replace the whole draft with a starting point. Details typed by hand stay.
+local function start_from(state, template)
+    local old = state.edit
+    local before = templates.by_id(old.template)
+    local graph = template.graph()
+    if old.graph.title ~= before.graph().title then graph.title = old.graph.title end
+    local draft = editor.new(graph, if old.slug == before.slug then template.slug else old.slug, {
+        create = true, carly_brief = old.carly_brief,
+        description = if old.description == before.description then template.description else old.description,
+    })
+    draft.template, draft.revision, draft.gen = template.id, old.revision + 1, old.gen + 1
+    state.edit = draft
 end
 
 local function has_id(graph, id)
@@ -163,6 +167,7 @@ local function preview(state, cx)
     end
     if renamed then
         state.edit.revision += 1
+        state.edit.template = nil
         carly.clear(state)
     end
     local markdown, err, graph, field = serialize(state)
@@ -252,7 +257,8 @@ tern.block.define("workflow", {
             convertible = (not is_snapshot(state)) and state.source ~= nil and state.source.block.text == "",
             edit = if draft then {
                 graph = draft.graph, slug = draft.slug, selected = draft.selected,
-                create = draft.create, description = draft.description, carly_brief = draft.carly_brief,
+                create = draft.create, template = draft.template,
+                templates = if draft.template then templates.choices else nil, description = draft.description, carly_brief = draft.carly_brief,
                 gen = draft.gen, id_input = draft.id_input, skill_input = draft.skill_input, prompt = draft.prompt,
                 model_picker = draft.model_picker, model_query = draft.model_query, model_custom = draft.model_custom,
             } else nil,
@@ -311,7 +317,9 @@ tern.block.define("workflow", {
             end)
         elseif action == "new" and state.checkout and not in_work_mode(state) and not is_snapshot(state) then
             reset_document(state)
-            state.edit = editor.new(starter(), "", { create = true })
+            local template = templates.by_id("blank")
+            state.edit = editor.new(template.graph(), template.slug, { create = true })
+            state.edit.template = template.id
             state.carly_open = true
             fetch_models(state, cx, false)
         elseif action == "open" and state.checkout and table.find(state.checkout.skills, value) then
@@ -385,6 +393,14 @@ tern.block.define("workflow", {
                 carly.clear(state)
             elseif action == "apply-carly" then
                 carly.apply(state)
+                if state.carly and state.carly.status == "applied" then state.edit.template = nil end
+            elseif action == "template" then
+                -- Only while the steps are untouched, so a switch never discards work.
+                local template = templates.by_id(value)
+                if not template or not state.edit.template or value == state.edit.template then return end
+                carly.clear(state)
+                start_from(state, template)
+                state.error = nil
             elseif action == "refresh-models" then
                 fetch_models(state, cx, true)
             else
@@ -394,6 +410,7 @@ tern.block.define("workflow", {
                 local changed, err = editor.apply(state.edit, ev)
                 if changed then
                     state.edit.revision += 1
+                    if action ~= "workflow-title" then state.edit.template = nil end
                     carly.clear(state)
                     state.error = nil
                 elseif err then

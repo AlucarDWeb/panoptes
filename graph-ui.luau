@@ -1804,19 +1804,44 @@ end
 
 local function detail_fields(parent, graph, o)
     local draft = o.draft
-    field(parent, "workflow-title", "Title", graph.title, "workflow-title", 120, o.disabled, "Workflow title")
+    field(parent, "workflow-title", "Title", graph.title, "workflow-title", 120, o.disabled, "Workflow title", draft.gen)
     if not draft.create then return end
     for _, spec in ipairs({
         { "slug", "Short name", draft.slug, 64, "my-workflow" },
         { "description", "Description", draft.description, 240, "What this workflow does" },
     }) do
         local name = spec[1]
-        local row, input = field(parent, "edit-" .. name, spec[2], spec[3], "edit-" .. name, spec[4], o.disabled, spec[5])
+        local row, input = field(parent, "edit-" .. name, spec[2], spec[3], "edit-" .. name, spec[4], o.disabled, spec[5], draft.gen)
         if o.error and draft.prompt == name then
             el(row, "problem", "p", { class = "pa-error", role = "alert", text = o.error })
             o.want_focus("prompt", input)
         end
     end
+end
+
+-- Starting points for a new workflow, shown until its steps or links are edited.
+local function template_strip(parent, graph, o)
+    local strip = el(parent, "templates", "div", { class = "pa-template-strip" })
+    local row = el(strip, "row", "div", { class = "pa-template-row", role = "group", ["aria-label"] = "Start from" })
+    el(row, "label", "span", { class = "pa-kicker", text = "Start from" })
+    local current
+    for _, template in ipairs(o.draft.templates) do
+        local active = template.id == o.draft.template
+        if active then current = template end
+        el(row, template.id, "button", {
+            class = "pa-button pa-template", ["data-pa-template"] = template.id, title = template.summary,
+            text = template.label, ["aria-pressed"] = tostring(active),
+            disabled = if o.disabled then "" else nil, on = { click = dispatch("template", template.id) },
+        })
+    end
+    local missing = 0
+    for _, step in ipairs(graph.steps) do
+        if step.kind ~= "task" and not step.model then missing += 1 end
+    end
+    el(strip, "summary", "p", {
+        class = "pa-muted", role = "status",
+        text = current.summary .. (if missing > 0 then " Choose " .. missing .. " models in Models before saving." else ""),
+    })
 end
 
 local function policy_card(page, action, label, on, hint, o)
@@ -1927,6 +1952,7 @@ function graph_ui.studio(parent, graph, o)
     end
     el(bar, "mode", "div", { class = "pa-stage", text = o.stage })
 
+    if o.draft and o.draft.templates and o.view == "flow" then template_strip(parent, graph, o) end
     if o.draft and o.draft.create and o.view ~= "settings" then
         detail_fields(el(parent, "create", "div", { class = "pa-create-strip" }), graph, o)
     end
