@@ -54,8 +54,19 @@ def expected_bytes():
 
 def expected_v2_bytes():
     return expected_bytes().replace(
-        b"describes the steps and their transition.", b"describes the steps, roles, skills and links.",
+        b"describes the steps and their transition.", b"describes the steps, roles, skills and links.\n\n"
+        b"**You are the runner.** You start the steps and pass on their results. A step with a `model` is\n"
+        b"never yours: start a new agent on that model, even for the first step and even if you run on the\n"
+        b"same model. Before that, do not investigate, edit or review anything yourself. You do only the\n"
+        b"steps without a `model`. Read \xc2\xabHow to run it\xc2\xbb below the definition before you start.",
     ).replace(json.dumps(GRAPH, indent=2, sort_keys=True).encode(), json.dumps(GRAPH_V2, indent=2, sort_keys=True).encode()) + b"\n" + run_guide()
+
+
+def check_roles(target):
+    """The runner reads who does each step before the definition, and the full rules after it."""
+    before, after = target.read_bytes().split(b"```panoptes-workflow\n", 1)
+    assert b"**You are the runner.**" in before and b"never yours: start a new agent on that model" in before, before
+    assert after.endswith(run_guide()) and b"**Roles.**" in run_guide(), after
 
 
 def run_guide():
@@ -315,6 +326,7 @@ def drive(t, work, checkout, legacy, env):
     t.click(save)
     t.expect(".pa-notice", "Saved " + SLUG)
     assert target.read_bytes() == expected_v2_bytes(), target.read_bytes()
+    check_roles(target)
     print("Tern: saved bytes match the expected Markdown exactly; 1 JSON fence; invalid slug and duplicate names refused.")
 
     t.expect(".pa-editor", "Saved", TITLE)

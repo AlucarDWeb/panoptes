@@ -6,6 +6,9 @@
 
 - New workflows can start from a template: Feature, Bug fix, By complexity or Research. Pick one under
   «Start from», choose the models, then save. Switching keeps the title, short name and description you typed.
+- New workflows say who does each step. The agent you start is only the runner: every step with a model goes
+  to a new agent on that model, and the runner shows this plan before it starts. Workflows saved before keep
+  their old text.
 
 ### Fixed
 
