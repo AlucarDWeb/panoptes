@@ -1,15 +1,11 @@
 # Changelog
 
-## 0.2.0 — 2026-12-27
+## Unreleased
 
 ### Added
 
 - New workflows can start from a template: Feature, Bug fix, By complexity or Research. Pick one under
   «Start from», choose the models, then save. Switching keeps the title, short name and description you typed.
-
-## 0.1.1 — 2026-12-27
-
-First tagged release.
 
 ### Fixed
 

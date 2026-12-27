@@ -215,8 +215,10 @@ Decided on 2026-12-27: it stays private and as it is for now; clean everything t
 
 - `HANDOFF.md` and `PLAN.md` hold local paths and Metis details, and are in the Git history
   from the first commit: move them out and publish with a new history.
-- Add `README.md` and a `LICENSE` that the owner chooses. The Release step of `panoptes-dev`
-  refuses to publish from a public repository without them.
+- Add `README.md` and a `LICENSE` that the owner chooses.
+- Until then there are no tags or releases and the version stays 0.1.0: finished work is merged to
+  `main` through a pull request. The first public release is 0.1.0; then add a release step to
+  `panoptes-dev` (version, notes, the owner's yes, tag on the merge commit, `gh release create`).
 
 ### Trial — Tern's browser for prototype work
 
