@@ -55,7 +55,7 @@ local function model_line(model, name)
         .. (if model.harness == "claude-code" then " · Claude Code" else "")
 end
 
--- The same for a flowchart card, where the end of a long line is cut off.
+-- The same for a flowchart card, shortened so that most fit on one of its lines.
 local function card_line(model)
     local claude = model.harness == "claude-code"
     local name = short_model(model.selector)
@@ -131,10 +131,14 @@ local function index(graph)
 end
 
 -- Exact pixel metrics mirrored in pane.css so cards, SVG wires/arrowheads, and canvas pills align 1:1.
-local ROW_H = 136
-local CARD_H = 84
+-- A card holds its head, two title lines and the step ID, then one line for each piece of its model line.
+local CARD_H = 81
+local LINE_H = 12
 local CARD_PAD_Y = 26
 local CARD_PAD_X = 10
+local CARD_TEXT_X = 11
+-- The model text is 9.5px mono: most faces advance 0.6 of that, and 0.62 leaves room for wider ones.
+local CELL_W = 9.5 * 0.62
 local HALF_COL = { 128, 112, 104, 98, 94, 90 }
 local LANE_W = { [0] = 14, [1] = 110, [2] = 144, [3] = 178 }
 
@@ -153,6 +157,45 @@ local function estimate_text_width(str)
         end
     end
     return w
+end
+
+-- Characters beyond Latin, Greek, Cyrillic and punctuation can be drawn twice as wide.
+local function cells(char)
+    local code = utf8.codepoint(char)
+    return if code < 0x530 or (code >= 0x2010 and code < 0x2070) then 1 else 2
+end
+
+-- Lines of at most `limit` cells that keep every character: joined, they are the text again.
+-- A line ends after " · " if it can, else after "-", ".", "/" or a space, else inside a word.
+local function wrap(text, limit)
+    if not utf8.len(text) then return { text } end
+    local chars = {}
+    for char in text:gmatch(utf8.charpattern) do chars[#chars + 1] = char end
+    local lines, first = {}, 1
+    while first <= #chars do
+        local past, used = first, 0
+        while past <= #chars and used + cells(chars[past]) <= limit do
+            used += cells(chars[past])
+            past += 1
+        end
+        local stop = past
+        if past <= #chars then
+            local part, word
+            -- A trailing space takes no room, so it may sit one past the limit.
+            for at = past + 1, first + 1, -1 do
+                local last = chars[at - 1]
+                if last == " " and chars[at - 2] == "·" and chars[at - 3] == " " and at - 2 >= first then
+                    part = at
+                    break
+                end
+                if not word and (last == " " or (at <= past and (last == "-" or last == "." or last == "/"))) then word = at end
+            end
+            stop = part or word or past
+        end
+        lines[#lines + 1] = table.concat(chars, "", first, stop - 1)
+        first = stop
+    end
+    return lines
 end
 
 local function spread(i, total, half)
@@ -569,30 +612,43 @@ local function layout_graph(graph, nodes, outgoing)
     local left_w = LANE_W[back_lane_count]
     local right_w = LANE_W[right_lane_count]
     local width = left_w + 2 * cols * half_col + right_w
-    local height = total_rows * ROW_H
 
     -- Final exact pixel boxes & virtual waypoints using the packed lane widths.
+    -- A row is as tall as its longest model line needs, and its cards share that height.
+    local limit = math.floor((card_w - 2 * CARD_TEXT_X) / CELL_W)
     local boxes, waypoints, card_slots = {}, {}, {}
+    local height = 0
     for r = 1, total_rows do
+        local lines, most = {}, 0
+        for _, item in ipairs(rows[r]) do
+            if item.kind == "step" then
+                local model = nodes[item.id].model
+                lines[item.id] = if model and model.selector ~= "" then wrap(card_line(model), limit) else {}
+                most = math.max(most, #lines[item.id])
+            end
+        end
+        local card_h = CARD_H + most * LINE_H
+        local top = height + CARD_PAD_Y
+        height = top + card_h + CARD_PAD_Y
         for _, item in ipairs(rows[r]) do
             local sub = sub_of[item.key]
             local cx = left_w + (sub + 1) * half_col
-            local cy = (r - 1) * ROW_H + ROW_H * 0.5
             if item.kind == "step" then
                 local box = {
                     row = r,
                     col_class = "pa-c" .. tostring(sub + 1),
                     left = left_w + sub * half_col + CARD_PAD_X,
                     right = left_w + sub * half_col + CARD_PAD_X + card_w,
-                    top = (r - 1) * ROW_H + CARD_PAD_Y,
-                    bottom = (r - 1) * ROW_H + CARD_PAD_Y + CARD_H,
+                    top = top,
+                    bottom = top + card_h,
                     cx = cx,
-                    cy = cy,
+                    cy = top + card_h * 0.5,
+                    lines = lines[item.id],
                 }
                 boxes[item.id] = box
                 card_slots[item.id] = box
             else
-                waypoints[item.key] = { x = cx, y = cy }
+                waypoints[item.key] = { x = cx, top = top, bottom = top + card_h }
             end
         end
     end
@@ -736,7 +792,7 @@ local function layout_graph(graph, nodes, outgoing)
             local box = { x = tx, y = ty, w = pw, h = ph }
             local hit = false
             for _, card in pairs(boxes) do
-                if rect_overlaps(box, { x = card.left, y = card.top, w = card_w, h = CARD_H }, 4) then
+                if rect_overlaps(box, { x = card.left, y = card.top, w = card_w, h = card.bottom - card.top }, 4) then
                     hit = true
                     break
                 end
@@ -764,7 +820,7 @@ local function layout_graph(graph, nodes, outgoing)
                         local box = { x = tx, y = ty, w = pw, h = ph }
                         local cost = step
                         for _, card in pairs(boxes) do
-                            if rect_overlaps(box, { x = card.left, y = card.top, w = card_w, h = CARD_H }, 2) then cost += 10000 end
+                            if rect_overlaps(box, { x = card.left, y = card.top, w = card_w, h = card.bottom - card.top }, 2) then cost += 10000 end
                         end
                         for _, other in ipairs(placed_pills) do
                             if rect_overlaps(box, other, 2) then
@@ -805,8 +861,11 @@ local function layout_graph(graph, nodes, outgoing)
             sx, sy = a.cx + (out_port[edge.id] or 0), a.bottom
             local ex, ey = b.cx + (in_port[edge.id] or 0), b.top - 1
             local pts = { { x = sx, y = sy } }
+            -- Straight down past each row, so a wire only moves sideways between rows, clear of tall cards.
             for _, item in ipairs(edge_dummies[edge.id]) do
-                pts[#pts + 1] = waypoints[item.key]
+                local way = waypoints[item.key]
+                pts[#pts + 1] = { x = way.x, y = way.top }
+                pts[#pts + 1] = { x = way.x, y = way.bottom }
             end
             pts[#pts + 1] = { x = ex, y = ey - 2 }
             d = cubic_chain(pts)
@@ -1000,7 +1059,7 @@ local function edge_canvas_items(layout, selected, nodes, selectable)
     return items
 end
 
-local function node(slot, step, graph, selected, selectable, disabled, has_outgoing, reachable, select_action)
+local function node(slot, step, lines, graph, selected, selectable, disabled, has_outgoing, reachable, select_action)
     local preset = roles.of(step)
     local classes = "pa-flow-node pa-map-step pa-kind-" .. step.kind .. " pa-role-" .. preset.id
     if graph.entry == step.id then classes ..= " pa-node-entry" end
@@ -1034,14 +1093,12 @@ local function node(slot, step, graph, selected, selectable, disabled, has_outgo
             text = tostring(#skills) .. (if #skills == 1 then " skill" else " skills"),
         })
     end
-    el(card, "title", "span", { class = "pa-node-title", text = if step.title == "" then "Untitled step" else step.title })
+    local title = el(card, "title", "span", { class = "pa-node-title-box" })
+    el(title, "text", "span", { class = "pa-node-title", text = if step.title == "" then "Untitled step" else step.title })
     local meta = el(card, "meta", "span", { class = "pa-node-meta" })
     el(meta, "id", "code", { class = "pa-node-id", text = step.id })
-    if model and model.selector ~= "" then
-        el(meta, "model", "span", {
-            class = "pa-node-model",
-            text = card_line(model),
-        })
+    for i, line in ipairs(lines) do
+        el(meta, "model-" .. i, "span", { class = "pa-node-model", text = line })
     end
 end
 
@@ -1079,7 +1136,7 @@ local function map(parent, graph, nodes, outgoing, layout, selected, action, dis
             on = {
                 click = function(ui, ev)
                     ui.send(ev.key, "export-svg", draw_svg(graph, layout, nodes, outgoing, {
-                        outcomes = outcomes, text_width = estimate_text_width, card_line = card_line,
+                        outcomes = outcomes, text_width = estimate_text_width, line_h = LINE_H,
                     }))
                 end,
             },
@@ -1121,7 +1178,8 @@ local function map(parent, graph, nodes, outgoing, layout, selected, action, dis
                 class = "pa-flow-slot pa-r" .. slot_box.row .. " " .. slot_box.col_class,
                 motion = { flip = 240 },
             })
-            node(slot, step, graph, selected, selectable, disabled, #outgoing[step.id] > 0, layout.reachable[step.id] == true, action)
+            node(slot, step, slot_box.lines, graph, selected, selectable, disabled, #outgoing[step.id] > 0,
+                layout.reachable[step.id] == true, action)
         end
     end
 end
