@@ -16,7 +16,7 @@ Phases 1–5 below are done in the uncommitted working tree. Sections 2–3 are 
 - **Decisions by complexity**: links carry `grade` (`easy`/`medium`/`hard`) and Builders may too; see P2 in `PLAN.md`. `workflow.use_grades` converts old `when`/`author` rules. `tests/grades.py` covers this and ID renaming.
 - **Metis factory skill**: agents read each binding from the frozen workflow block (roles by `role`, builders by `grade`, reviewers by the complexity links of `review-route`). `resolve-model.py` was removed on 2026-12-27; older mentions of it below are history.
 - **Intelligence scores** (`IQ 61`) come from the `int` field in omp's private `~/.omp/agent/models.db`, opened read-only: `omp models --json` leaves them out. If omp changes that cache, the scores disappear and nothing else breaks.
-- **Export SVG** (Flow heading, for saved workflows, read-only snapshots and drafts): `svg.luau` redraws the shared layout as a standalone file with fixed light and dark colours. `storage.py` `export_svg` writes it to the Downloads folder as `<slug>.svg`, then `-2`, `-3`…; it never replaces a file and never writes to the repository. A change to the cards in `graph-ui.luau` needs the same change in `svg.luau`.
+- **Export SVG** (Flow heading, for saved workflows, read-only snapshots and drafts): `svg.luau` redraws the shared layout as a standalone file with fixed light and dark colours. `storage.py` `export_svg` writes it to the Downloads folder as `<slug>.svg`, then `-2`, `-3`…; it never replaces a file and never writes to the repository. A change to the cards in `graph-ui.luau` needs the same change in `svg.luau`. The model lines and card boxes are already shared: see «Flowchart cards».
 - **Test polling**: `until` in `tests/p1.py` polls every 100 ms. At 30 ms the queries starve headless Tern's own `docs:edit`/`docs:save`, and saves appear to hang.
 - **Run at most three or four suites at once.** On a saturated machine Tern reports `UI initialization exceeded 50ms` when opening the pane. Measured with eight Terns: 5.4% of opens before the overhaul, 7.8% after; 0 of 470 for both on an otherwise idle machine.
 
@@ -211,3 +211,11 @@ Observed across all 6 screens (`Welcome`, `Saved`, `Edit top`, `Edit scrolled`, 
 - `maxRounds` counts how many times a link is taken: with 2, the third failure exits. The interface says «2 retries».
 - Carly can change a step's ID with `rename_step`, and is told not to repeat limits in instructions. The `propose` doc is at 1020 of 1024 bytes.
 - `.agents/skills/panoptes-dev` is Panoptes's own workflow, created by the owner with Carly. Its IDs, two contradictory sentences and the guide were corrected by hand.
+
+## Flowchart cards
+
+- The step ID and the model are on separate lines. The model line (harness · short name · effort) is never cut: `wrap` in `graph-ui.luau` splits it, and the pane and the SVG export draw the same `box.lines`. A long step ID or title can still be shortened.
+- A row is as tall as its longest model line needs. `CARD_H` (81) and `LINE_H` (12) in `graph-ui.luau` add up the fixed heights in `pane.css`: change both together. Tern ignores inline `style` attributes.
+- Done on 2026-12-27 with the `panoptes-dev` workflow: Sonnet built it, DeepSeek ran the gate, Opus reviewed; both passed the first time. The tests are the five `s1_`…`s5_` functions in `tests/studio.py`.
+- Known and accepted: wrapping assumes that a mono character is at most 0.62 of the font size, so a wider font could overflow; the last line can start with "·"; a wide link label beside a very tall row may be partly covered by a card; `check_wires` accepts a wire that ends on any card, not only on its own.
+- `cd` in this user's zsh runs `eza` (`chpwd` in `.zshrc`), which hung in Claude Code's shell. Tell agents not to use `cd`. It may also explain the nested `claude -p` that hung in «Run guide and first own workflow»; not verified.

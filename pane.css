@@ -763,7 +763,7 @@
     position: relative;
     z-index: 2;
     display: grid;
-    grid-auto-rows: 136px;
+    grid-auto-rows: auto;
     pointer-events: none;
 }
 :scope .pa-cols-1 > .pa-flow-grid { grid-template-columns: var(--pa-left) repeat(2, 128px) var(--pa-right); }
@@ -796,14 +796,13 @@
 :scope .pa-flow-node {
     box-sizing: border-box;
     width: 100%;
-    height: 100%;
     min-width: 0;
     margin: 0;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: 3px;
-    padding: 9px 11px;
+    padding: 8px 11px;
     border: 0;
     border-radius: calc(var(--r-card) + 1px);
     background-color: var(--bg-4);
@@ -837,7 +836,8 @@
 :scope .pa-role-researcher { --node-hue: var(--warn); --node-hue-ink: var(--warn-ink); --node-hue-tint: var(--warn-tint); }
 :scope .pa-role-scout { --node-hue: var(--ok); --node-hue-ink: var(--ok-ink); --node-hue-tint: color-mix(in srgb, var(--ok) 15%, transparent); }
 :scope .pa-role-auditor { --node-hue: var(--ink-pen); --node-hue-ink: var(--t1); --node-hue-tint: color-mix(in srgb, var(--ink-pen) 16%, transparent); }
-:scope .pa-node-head { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; overflow: hidden; }
+/* Card rows have fixed heights: graph-ui.luau adds them up to place the wires. */
+:scope .pa-node-head { flex: none; height: 16px; display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; overflow: hidden; }
 :scope .pa-node-role {
     flex: none;
     padding: 2px 7px;
@@ -852,12 +852,13 @@
 :scope .pa-node-pill-exit { background: var(--fill-2); color: var(--t3); }
 :scope .pa-node-pill-orphan { background: var(--bad-tint); color: var(--bad-ink); }
 :scope .pa-node-pill-skills { margin-left: auto; background: var(--fill-2); color: var(--t2); }
+:scope .pa-node-title-box { flex: none; height: 31px; display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 :scope .pa-node-title {
     display: block;
     min-width: 0;
     font-size: 12.5px;
     font-weight: 650;
-    line-height: 1.24;
+    line-height: 15.5px;
     letter-spacing: -.005em;
     color: var(--t1);
     overflow: hidden;
@@ -865,20 +866,18 @@
     line-clamp: 2;
 }
 :scope .pa-node-meta {
+    flex: none;
     display: flex;
-    align-items: baseline;
-    gap: 4px;
+    flex-direction: column;
+    margin-top: auto;
     min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
     font-family: var(--mono);
     font-size: 9.5px;
-    line-height: 1.2;
+    line-height: 12px;
     color: var(--t3);
 }
-:scope .pa-node-id { flex: none; color: var(--t3); }
-:scope .pa-node-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--t2); }
-:scope .pa-node-model::before { content: "·"; margin-right: 3px; color: var(--t4); }
+:scope .pa-node-id { flex: none; height: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--t3); }
+:scope .pa-node-model { flex: none; align-self: flex-start; height: 12px; white-space: nowrap; color: var(--t2); }
 :scope .pa-node-orphan .pa-node-meta { color: var(--bad-ink); }
 :scope .pa-r1 { grid-row: 1; }
 :scope .pa-r2 { grid-row: 2; }

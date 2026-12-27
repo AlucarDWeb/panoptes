@@ -137,11 +137,12 @@ return function(graph, layout, nodes, outgoing, o)
         end
         local rows = lines(if step.title == "" then "Untitled step" else step.title, room)
         for n, row in ipairs(rows) do text(left, y + (if #rows == 1 then 47 else 41) + (n - 1) * 15, row, 12.5, 650, "f-ink") end
-        local meta, model = step.id, step.model
-        if model and model.selector ~= "" then
-            meta ..= " · " .. o.card_line(model)
+        -- The ID, then the model lines the pane draws: already wrapped to the card, so never cut.
+        local last = y + bh - 11
+        text(left, last - #box.lines * o.line_h, fit(step.id, 9.5, room, mono_width), 9.5, 400, "mono f-soft")
+        for n, line in ipairs(box.lines) do
+            text(left, last - (#box.lines - n) * o.line_h, line, 9.5, 400, "mono f-soft")
         end
-        text(left, y + bh - 9, fit(meta, 9.5, room, mono_width), 9.5, 400, "mono f-soft")
         add("</g>")
     end
     -- Labels go last so no wire or card covers them.
