@@ -15,6 +15,7 @@ steps without a `model`. Read «How to run it» below the definition before you 
 
 ```panoptes-workflow
 {
+  "autoMerge": true,
   "edges": [
     {
       "from": "orchestrator",
