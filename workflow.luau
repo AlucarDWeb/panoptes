@@ -74,6 +74,10 @@ function workflow.preview_new_v2(graph, slug_raw, description_raw)
         "## Invocation", "",
         "Invoke this skill by name (`" .. slug .. "`) and provide the workflow input.",
         "The workflow definition below describes the steps, roles, skills and links.", "",
+        "**You are the runner.** You start the steps and pass on their results. A step with a `model` is",
+        "never yours: start a new agent on that model, even for the first step and even if you run on the",
+        "same model. Before that, do not investigate, edit or review anything yourself. You do only the",
+        "steps without a `model`. Read «How to run it» below the definition before you start.", "",
         "```panoptes-workflow", json.encode(copy, true), "```", "",
     }, "\n") .. "\n" .. guide
     return markdown, nil, copy
