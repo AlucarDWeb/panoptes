@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- Saving a skill in the folder that Tern loads Panoptes from no longer closes the workflow. After any reload
+  Panoptes comes back to the same place, with an unsaved draft still there. A Carly proposal must be asked again.
 - Flowchart cards show the model and effort in full. Long names continue on the next line and the card
   grows with them, also when the step ID is long.
 - The exported SVG shows the same full text.
