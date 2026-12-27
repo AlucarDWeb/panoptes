@@ -39,6 +39,7 @@ Phases 1–5 below are done in the uncommitted working tree. Sections 2–3 are 
   - `python3 -B tests/p4.py`
   - `python3 -B tests/checkouts.py`
   - `python3 -B tests/studio.py` (added by the overhaul)
+  - `python3 -B tests/reload.py` (real reloads: saves inside the loaded plugin folder, drafts, conversion)
 
 ### Non-Negotiable Invariants (Preserve Across Overhaul)
 1. **Security & filesystem safety**: Never weaken `storage.py` symlink/path/revision/common-git-dir/snapshot guards, `window.luau` native-editor conflict check, or `panoptes-save://` explicit human-save gating.
@@ -227,3 +228,9 @@ Observed across all 6 screens (`Welcome`, `Saved`, `Edit top`, `Edit scrolled`, 
 - Templates have no models. Only Builders and Reviewers need one to save; the agent that runs the workflow does the other steps itself.
 - `draft.template` is set only while the steps and links are untouched. The first edit, or an applied Carly proposal, clears it and hides «Start from».
 - Not done: templates saved by the user, and applying a template to an existing workflow.
+
+## Reloads
+
+- Tern watches the plugin's folder, so saving a skill of Panoptes itself reloads Panoptes. The block's `save` returns what must survive and `init` restores it: a new field of the state that matters after a reload must be added to both.
+- `saving` is set from the Save click until the file is open again. If the reload comes in between, `resume_save` reads the file and either shows «Saved» or keeps the preview with an error. It never writes.
+- Not kept: Carly requests (their grants die with the worker, so the draft says «Expired») and the model list, which is fetched again.

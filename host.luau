@@ -36,14 +36,27 @@ local function run(state, cx, request, apply)
 end
 
 -- A confirmation leaves by itself; errors stay until the next action.
-local function notify(state, cx, text, ms)
+local longest_notice = 12000
+local function arm_notice(state, cx)
+    if not state.notice then return end
+    -- Tern's clock starts again with its daemon, so a restored time can be far ahead.
+    local remaining = math.min((state.notice_until or 0) - math.floor(tern.now()), longest_notice)
+    if remaining <= 0 then
+        state.notice, state.notice_until = nil, nil
+        return
+    end
     local id = (state.notice_id or 0) + 1
-    state.notice, state.notice_id = text, id
-    tern.timer(ms, function()
+    state.notice_id = id
+    tern.timer(remaining, function()
         if state.unmounted or state.notice_id ~= id or not state.notice then return end
-        state.notice = nil
+        state.notice, state.notice_until = nil, nil
         cx:render()
     end)
+end
+
+local function notify(state, cx, text, ms)
+    state.notice, state.notice_until = text, math.floor(tern.now()) + ms
+    arm_notice(state, cx)
 end
 
 local function fetch_models(state, cx, force)
@@ -126,11 +139,35 @@ local function open_skill(state, cx, slug)
         local graph, err, block = workflow.parse(result.markdown)
         -- Version 1 files show in the same flowchart; only a save rewrites them.
         if graph then graph = workflow.upgrade(graph) end
+        state.saving = nil
         state.skill = { slug = slug, graph = graph, raw = if graph then nil else result.markdown, invalid = err }
         if not is_snapshot(state) and result.revision then
             local span = block or (not err and workflow.valid_slug(slug) and workflow.insertion(result.markdown))
             if span then state.source = { revision = result.revision, block = span } end
         end
+    end)
+end
+
+local function saved_as(state, cx, slug)
+    add_slug(state.checkout.skills, slug)
+    add_slug(state.checkout.workflow_slugs, slug)
+    open_skill(state, cx, slug)
+    notify(state, cx, "Saved " .. slug, 5000)
+end
+
+-- A save in the plugin's own folder makes Tern reload Panoptes, perhaps before the reply: the file tells.
+local function resume_save(state, cx, saving)
+    state.busy = true
+    storage(selected(state, "read", saving.slug), function(result, err)
+        state.busy = false
+        local function plain(text) return (text:gsub("\r\n", "\n")) end
+        if not err and plain(result.markdown):find(plain(saving.markdown), 1, true) then
+            saved_as(state, cx, saving.slug)
+        else
+            state.saving = nil
+            state.error = "Panoptes reloaded before the save finished. Check the changes and save again."
+        end
+        cx:render()
     end)
 end
 
@@ -192,6 +229,7 @@ local function save(state, cx)
     serial += 1
     local key = tostring(cx.pane) .. "/" .. tostring(serial)
     state.busy, state.error = true, nil
+    state.saving = { slug = request.slug, markdown = markdown }
     requests[key] = { state = state, cx = cx, request = request }
     -- Only a Save click can issue a request. The link carries no path or document text.
     cx:open("panoptes-save://request/" .. key)
@@ -199,7 +237,7 @@ local function save(state, cx)
         local pending = requests[key]
         if pending and not pending.claimed then
             requests[key] = nil
-            state.busy, state.error = false, "Saving needs the Panoptes desktop."
+            state.busy, state.saving, state.error = false, nil, "Saving needs the Panoptes desktop."
             cx:render()
         end
     end)
@@ -221,23 +259,63 @@ tern.on("message", function(ev)
         local state, cx = pending.state, pending.cx
         state.busy = false
         if data.error then
-            state.error = data.error
+            state.saving, state.error = nil, data.error
             cx:render()
         else
-            local slug = pending.request.slug
-            add_slug(state.checkout.skills, slug)
-            add_slug(state.checkout.workflow_slugs, slug)
-            open_skill(state, cx, slug)
-            notify(state, cx, "Saved " .. slug, 5000)
+            saved_as(state, cx, pending.request.slug)
         end
         return { completed = true }
     end
     return { error = "Unexpected Panoptes save response." }
 end)
 
+local function tag_graph(graph)
+    if type(graph) ~= "table" then return end
+    if type(graph.steps) == "table" then tern.json.array(graph.steps) end
+    if type(graph.edges) == "table" then tern.json.array(graph.edges) end
+end
+
 tern.block.define("workflow", {
-    init = function(_, args)
-        return { path = args[1] or "", path_gen = 0, view = "flow", skill_query = "" }
+    init = function(cx, args, saved)
+        local state = { path = args[1] or "", path_gen = 0, view = "flow", skill_query = "" }
+        if type(saved) ~= "table" then return state end
+        if type(saved.path) == "string" then state.path = saved.path end
+        if type(saved.path_gen) == "number" then state.path_gen = saved.path_gen end
+        if table.find({ "flow", "models", "settings" }, saved.view) then state.view = saved.view end
+        for _, key in ipairs({ "checkout", "skill", "source", "edit", "preview", "sources" }) do
+            if type(saved[key]) == "table" then state[key] = saved[key] end
+        end
+        -- The page keeps typed text by itself, so it only gets the text that a reload took from it.
+        if type(saved.import) == "string" then state.import, state.import_restored = saved.import, saved.import end
+        state.carly_open = saved.carly_open == true
+        if saved.carly_lost == true then state.carly = { status = "expired" } end
+        if type(saved.inspect) == "string" then state.inspect = saved.inspect end
+        if type(saved.error) == "string" then state.error = saved.error end
+        if type(saved.notice) == "string" then state.notice = saved.notice end
+        if type(saved.notice_until) == "number" then state.notice_until = saved.notice_until end
+        arm_notice(state, cx)
+        if state.checkout and type(saved.saving) == "table" then
+            state.saving = saved.saving
+            resume_save(state, cx, saved.saving)
+        elseif state.edit or state.view == "models" then
+            fetch_models(state, cx, false)
+        end
+        return state
+    end,
+    -- What a reload or a restart of Tern must not lose.
+    save = function(state)
+        local proposal = state.carly and state.carly.status
+        tag_graph(state.edit and state.edit.graph)
+        tag_graph(state.skill and state.skill.graph)
+        tag_graph(state.preview and state.preview.graph)
+        return {
+            path = state.path, path_gen = state.path_gen, checkout = state.checkout,
+            skill = state.skill, source = state.source, edit = state.edit, preview = state.preview,
+            sources = state.sources, import = state.import, inspect = state.inspect, view = state.view,
+            error = state.error, notice = state.notice, notice_until = state.notice_until, saving = state.saving,
+            carly_open = state.carly_open == true,
+            carly_lost = proposal == "waiting" or proposal == "ready" or proposal == "rejected" or proposal == "expired",
+        }
     end,
     title = function() return "Panoptes" end,
     model = function(state)
@@ -253,7 +331,7 @@ tern.block.define("workflow", {
             sources = state.sources,
             models = state.models,
             models_loading = state.models_loading == true,
-            importing = state.import ~= nil,
+            importing = state.import ~= nil, import_restored = state.import_restored,
             convertible = (not is_snapshot(state)) and state.source ~= nil and state.source.block.text == "",
             edit = if draft then {
                 graph = draft.graph, slug = draft.slug, selected = draft.selected,
@@ -274,6 +352,7 @@ tern.block.define("workflow", {
     end,
     event = function(state, ev, cx)
         if state.busy then return end
+        state.saving = nil
         local action, value = ev.ev, ev.value
         if action == "path" and not in_work_mode(state) then
             state.path = value
@@ -335,7 +414,7 @@ tern.block.define("workflow", {
             if not workflow.valid_slug(slug) then slug = "workflow" end
             run(state, cx, { op = "export", slug = slug, svg = value }, function(result)
                 -- Longer: there is a path to read.
-                notify(state, cx, "Exported to " .. result.path, 12000)
+                notify(state, cx, "Exported to " .. result.path, longest_notice)
             end)
         elseif action == "view" and not state.preview and table.find({ "flow", "models", "settings" }, value) then
             state.view = value
@@ -360,7 +439,7 @@ tern.block.define("workflow", {
             fetch_models(state, cx, false)
         elseif action == "convert" and state.skill and state.source and state.source.block.text == "" and not state.edit and not is_snapshot(state) then
             close_pickers(state)
-            state.import, state.error, state.notice = "", nil, nil
+            state.import, state.import_restored, state.error, state.notice = "", nil, nil, nil
         elseif action == "conversion-json" and state.import ~= nil and type(value) == "string" and not is_snapshot(state) then
             state.import, state.error = value, nil
         elseif action == "cancel-conversion" and state.import ~= nil then
