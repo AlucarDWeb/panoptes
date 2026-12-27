@@ -1,0 +1,405 @@
+local tern = require("tern")
+local workflow = require("./workflow")
+local storage = require("./storage")
+local editor = require("./editor")
+local carly = require("./carly-host")
+
+local requests = {}
+local serial = 0
+
+local function is_snapshot(state)
+    return state.checkout ~= nil and state.checkout.snapshot ~= nil
+end
+
+local function in_work_mode(state)
+    return state.edit ~= nil or state.import ~= nil or state.preview ~= nil
+end
+
+local function selected(state, op, slug)
+    return {
+        op = op,
+        path = state.checkout.path,
+        identity = state.checkout.identity,
+        snapshot = state.checkout.snapshot,
+        slug = slug,
+    }
+end
+
+local function run(state, cx, request, apply)
+    state.busy, state.error, state.notice = true, nil, nil
+    storage(request, function(result, err)
+        state.busy, state.error = false, err
+        if not err then apply(result) end
+        cx:render()
+    end)
+end
+
+-- A confirmation leaves by itself; errors stay until the next action.
+local function notify(state, cx, text, ms)
+    local id = (state.notice_id or 0) + 1
+    state.notice, state.notice_id = text, id
+    tern.timer(ms, function()
+        if state.unmounted or state.notice_id ~= id or not state.notice then return end
+        state.notice = nil
+        cx:render()
+    end)
+end
+
+local function fetch_models(state, cx, force)
+    if state.models_loading then return end
+    if not force and state.models and state.models.loaded then return end
+    state.models_loading = true
+    storage({ op = "models" }, function(result, err)
+        if state.unmounted then return end
+        state.models_loading = false
+        if err then
+            state.models = {
+                loaded = false,
+                items = if state.models then state.models.items else {},
+                error = err,
+            }
+        else
+            state.models = {
+                loaded = true,
+                items = if result and type(result.models) == "table" then result.models else {},
+                note = result and result.note,
+            }
+        end
+        cx:render()
+    end)
+end
+
+local function close_pickers(state)
+    state.picker_open, state.sources_open, state.skill_query = false, false, ""
+end
+
+-- Leave whatever is open; the checkout itself stays.
+local function reset_document(state)
+    carly.clear(state)
+    close_pickers(state)
+    state.edit, state.preview, state.skill, state.source, state.import, state.inspect = nil, nil, nil, nil, nil, nil
+    state.error, state.notice = nil, nil
+    state.view, state.carly_open = "flow", false
+end
+
+local function bind_checkout(state, checkout)
+    reset_document(state)
+    state.sources = nil
+    state.checkout = checkout
+    state.path = checkout.path
+    state.path_gen += 1
+end
+
+local function add_slug(list, slug)
+    if table.find(list, slug) then return end
+    table.insert(list, slug)
+    table.sort(list)
+end
+
+local function starter()
+    return {
+        version = 2, title = "New workflow", entry = "step-1", separateAuthors = true,
+        steps = {
+            { id = "step-1", title = "Prepare", kind = "task" },
+            { id = "step-2", title = "Review", kind = "task" },
+        },
+        edges = { { id = "edge-1", from = "step-1", to = "step-2", outcome = "always" } },
+    }
+end
+
+local function has_id(graph, id)
+    for _, items in ipairs({ graph.steps, graph.edges }) do
+        for _, item in ipairs(items) do
+            if item.id == id then return true end
+        end
+    end
+    return false
+end
+
+local function open_skill(state, cx, slug)
+    reset_document(state)
+    run(state, cx, selected(state, "read", slug), function(result)
+        local graph, err, block = workflow.parse(result.markdown)
+        -- Version 1 files show in the same flowchart; only a save rewrites them.
+        if graph then graph = workflow.upgrade(graph) end
+        state.skill = { slug = slug, graph = graph, raw = if graph then nil else result.markdown, invalid = err }
+        if not is_snapshot(state) and result.revision then
+            local span = block or (not err and workflow.valid_slug(slug) and workflow.insertion(result.markdown))
+            if span then state.source = { revision = result.revision, block = span } end
+        end
+    end)
+end
+
+local function is_new_workflow(state)
+    return state.edit.create
+end
+
+local function change(state, op, markdown)
+    if is_new_workflow(state) then
+        local request = selected(state, op, state.edit.slug:match("^%s*(.-)%s*$"))
+        request.markdown = markdown
+        return request
+    end
+    local source = state.source
+    local request = selected(state, op, state.edit.slug)
+    request.markdown, request.revision = markdown, source.revision
+    request.offset, request.old, request.eol = source.block.offset, source.block.text, source.block.eol
+    return request
+end
+
+local function serialize(state)
+    if state.edit.create then
+        return workflow.preview_new_v2(state.edit.graph, state.edit.slug, state.edit.description)
+    end
+    local markdown, err = workflow.preview_update(state.edit.graph, state.source.block)
+    return markdown, err, state.edit.graph
+end
+
+local function preview(state, cx)
+    local renamed, id_err = editor.commit_id(state.edit)
+    if id_err then
+        state.error = id_err
+        return
+    end
+    if renamed then
+        state.edit.revision += 1
+        carly.clear(state)
+    end
+    local markdown, err, graph, field = serialize(state)
+    state.error, state.edit.prompt = err, field
+    if err then return end
+    local op = if is_new_workflow(state) then "check" else "check-update"
+    run(state, cx, change(state, op, markdown), function(result)
+        carly.clear(state)
+        state.preview = { markdown = markdown, graph = graph, diff = result.diff }
+    end)
+end
+
+local function save(state, cx)
+    local markdown, err = serialize(state)
+    if err or markdown ~= state.preview.markdown then
+        state.error = err or "The draft changed. Preview again before saving."
+        state.preview = nil
+        return
+    end
+    local op = if is_new_workflow(state) then "publish" else "update"
+    local request = change(state, op, markdown)
+    serial += 1
+    local key = tostring(cx.pane) .. "/" .. tostring(serial)
+    state.busy, state.error = true, nil
+    requests[key] = { state = state, cx = cx, request = request }
+    -- Only a Save click can issue a request. The link carries no path or document text.
+    cx:open("panoptes-save://request/" .. key)
+    tern.timer(10000, function()
+        local pending = requests[key]
+        if pending and not pending.claimed then
+            requests[key] = nil
+            state.busy, state.error = false, "Saving needs the Panoptes desktop."
+            cx:render()
+        end
+    end)
+end
+
+tern.on("message", function(ev)
+    local data = ev.data
+    if type(data) ~= "table" or type(data.op) ~= "string" then return { error = "Invalid Panoptes request." } end
+    if data.op:sub(1, 6) == "carly-" then return carly.message(ev) end
+    local pending = requests[data.key]
+    if not pending then return { error = "No matching Panoptes save request." } end
+    if data.op == "claim" and not pending.claimed then
+        pending.claimed = true
+        pending.window = ev.window
+        return { request = pending.request }
+    end
+    if data.op == "complete" and pending.claimed and pending.window == ev.window then
+        requests[data.key] = nil
+        local state, cx = pending.state, pending.cx
+        state.busy = false
+        if data.error then
+            state.error = data.error
+            cx:render()
+        else
+            local slug = pending.request.slug
+            add_slug(state.checkout.skills, slug)
+            add_slug(state.checkout.workflow_slugs, slug)
+            open_skill(state, cx, slug)
+            notify(state, cx, "Saved " .. slug, 5000)
+        end
+        return { completed = true }
+    end
+    return { error = "Unexpected Panoptes save response." }
+end)
+
+tern.block.define("workflow", {
+    init = function(_, args)
+        return { path = args[1] or "", path_gen = 0, view = "flow", skill_query = "" }
+    end,
+    title = function() return "Panoptes" end,
+    model = function(state)
+        local draft = state.edit
+        return {
+            path = state.path, path_gen = state.path_gen,
+            checkout = state.checkout, busy = state.busy,
+            error = state.error, notice = state.notice,
+            skill = state.skill, inspect = state.inspect,
+            view = state.view, carly_open = state.carly_open == true, skill_query = state.skill_query,
+            picker_open = state.picker_open == true,
+            sources_open = state.sources_open == true,
+            sources = state.sources,
+            models = state.models,
+            models_loading = state.models_loading == true,
+            importing = state.import ~= nil,
+            convertible = (not is_snapshot(state)) and state.source ~= nil and state.source.block.text == "",
+            edit = if draft then {
+                graph = draft.graph, slug = draft.slug, selected = draft.selected,
+                create = draft.create, description = draft.description, carly_brief = draft.carly_brief,
+                gen = draft.gen, id_input = draft.id_input, skill_input = draft.skill_input, prompt = draft.prompt,
+                model_picker = draft.model_picker, model_query = draft.model_query, model_custom = draft.model_custom,
+            } else nil,
+            preview = state.preview, carly = carly.model(state),
+        }
+    end,
+    unmount = function(state, cx)
+        state.unmounted = true
+        carly.clear(state)
+        for key, pending in pairs(requests) do
+            if pending.cx == cx then requests[key] = nil end
+        end
+    end,
+    event = function(state, ev, cx)
+        if state.busy then return end
+        local action, value = ev.ev, ev.value
+        if action == "path" and not in_work_mode(state) then
+            state.path = value
+        elseif action == "toggle-picker" and state.checkout then
+            local open = not state.picker_open
+            close_pickers(state)
+            state.picker_open = open
+        elseif action == "skill-query" and state.picker_open then
+            state.skill_query = value
+        elseif action == "toggle-sources" and state.checkout and not in_work_mode(state) then
+            local open = not state.sources_open
+            close_pickers(state)
+            if open then
+                -- Open even when Git fails: the folder field in here is the only way to another repository.
+                state.busy = true
+                storage(selected(state, "sources"), function(result, err)
+                    state.busy = false
+                    state.sources = if err then { items = {}, error = err } else result
+                    state.sources_open = true
+                    cx:render()
+                end)
+            end
+        elseif action == "select-source" and state.checkout and not in_work_mode(state) and state.sources and state.sources.items then
+            local idx = tonumber(value)
+            local item = idx and state.sources.items[idx]
+            if not item then return end
+            close_pickers(state)
+            local prev_slug = state.skill and state.skill.slug or nil
+            local req = selected(state, "select-source")
+            req.item = item
+            run(state, cx, req, function(result)
+                bind_checkout(state, result)
+                if prev_slug and table.find(result.skills, prev_slug) then
+                    open_skill(state, cx, prev_slug)
+                end
+            end)
+        elseif action == "choose" and not in_work_mode(state) then
+            close_pickers(state)
+            run(state, cx, { op = "list", path = state.path }, function(result)
+                bind_checkout(state, result)
+            end)
+        elseif action == "new" and state.checkout and not in_work_mode(state) and not is_snapshot(state) then
+            reset_document(state)
+            state.edit = editor.new(starter(), "", { create = true })
+            state.carly_open = true
+            fetch_models(state, cx, false)
+        elseif action == "open" and state.checkout and table.find(state.checkout.skills, value) then
+            open_skill(state, cx, value)
+        elseif action == "select-saved" and state.skill and state.skill.graph and not state.edit and not state.preview then
+            if value == state.inspect then
+                state.inspect = nil
+            elseif has_id(state.skill.graph, value) then
+                state.inspect = value
+            end
+        elseif action == "export-svg" and type(value) == "string" and not state.preview and (state.edit or state.skill) then
+            local slug = if state.edit then state.edit.slug:match("^%s*(.-)%s*$") else state.skill.slug
+            if not workflow.valid_slug(slug) then slug = "workflow" end
+            run(state, cx, { op = "export", slug = slug, svg = value }, function(result)
+                -- Longer: there is a path to read.
+                notify(state, cx, "Exported to " .. result.path, 12000)
+            end)
+        elseif action == "view" and not state.preview and table.find({ "flow", "models", "settings" }, value) then
+            state.view = value
+            if state.edit then editor.apply(state.edit, { ev = "close-model-picker" }) end
+            if value == "models" then fetch_models(state, cx, false) end
+        elseif action == "reveal" and not state.preview and (state.edit or (state.skill and state.skill.graph)) then
+            -- Show a step or link from the Models or Settings view in the flowchart and its inspector.
+            state.view = "flow"
+            if state.edit then
+                editor.apply(state.edit, { ev = "select-node", value = value })
+            elseif has_id(state.skill.graph, value) then
+                state.inspect = value
+            end
+        elseif action == "toggle-carly" and state.edit and not state.preview then
+            state.carly_open = not state.carly_open
+        elseif action == "close-inspect" and state.inspect then
+            state.inspect = nil
+        elseif action == "edit" and state.skill and state.skill.graph and not state.edit and not is_snapshot(state) then
+            close_pickers(state)
+            state.edit = editor.new(workflow.upgrade(state.skill.graph), state.skill.slug, { selected = state.inspect })
+            state.inspect, state.error, state.notice = nil, nil, nil
+            fetch_models(state, cx, false)
+        elseif action == "convert" and state.skill and state.source and state.source.block.text == "" and not state.edit and not is_snapshot(state) then
+            close_pickers(state)
+            state.import, state.error, state.notice = "", nil, nil
+        elseif action == "conversion-json" and state.import ~= nil and type(value) == "string" and not is_snapshot(state) then
+            state.import, state.error = value, nil
+        elseif action == "cancel-conversion" and state.import ~= nil then
+            state.import, state.error = nil, nil
+        elseif action == "load-conversion" and state.import ~= nil and not is_snapshot(state) then
+            if #state.import > 128 * 1024 then
+                state.error = "The workflow JSON is too large (max 128 KiB)."
+                return
+            end
+            local graph, err = workflow.conversion_draft(state.import)
+            state.error = err
+            if graph then
+                state.edit = editor.new(graph, state.skill.slug)
+                state.import = nil
+                fetch_models(state, cx, false)
+            end
+        elseif action == "cancel-edit" and state.edit and not state.preview then
+            carly.clear(state)
+            state.edit, state.error, state.carly_open = nil, nil, false
+        elseif action == "preview" and state.edit and not state.preview and not is_snapshot(state) then
+            preview(state, cx)
+        elseif action == "back" then
+            state.preview, state.error = nil, nil
+        elseif action == "save" and state.preview and not is_snapshot(state) then
+            save(state, cx)
+        elseif state.edit and not state.preview and not is_snapshot(state) then
+            if action == "ask-carly" then
+                carly.ask(state, cx, ev.window, if state.edit.create then "create" else "edit", state.edit.carly_brief)
+            elseif action == "clear-carly" then
+                carly.clear(state)
+            elseif action == "apply-carly" then
+                carly.apply(state)
+            elseif action == "refresh-models" then
+                fetch_models(state, cx, true)
+            else
+                if action == "toggle-model-picker" then
+                    fetch_models(state, cx, false)
+                end
+                local changed, err = editor.apply(state.edit, ev)
+                if changed then
+                    state.edit.revision += 1
+                    carly.clear(state)
+                    state.error = nil
+                elseif err then
+                    state.error = err
+                end
+            end
+        end
+    end,
+})
