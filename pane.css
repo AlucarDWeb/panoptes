@@ -1131,6 +1131,11 @@
 :scope .pa-segment:focus-visible, :scope .pa-switch:focus-visible, :scope .pa-models-step:focus-visible,
 :scope .pa-template-link:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
 :scope .pa-segment-count { color: var(--t3); font-size: 11px; }
+:scope .pa-template-strip { flex: none; margin-bottom: 8px; }
+:scope .pa-template-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+:scope .pa-template-row > .pa-kicker { margin-right: 2px; }
+:scope .pa-template-strip > .pa-muted { margin: 5px 2px 0; font-size: 11px; }
+:scope .pa-template[aria-pressed="true"] { background: var(--accent-tint); color: var(--t1); box-shadow: inset 0 0 0 1px var(--accent-border); }
 :scope .pa-create-strip {
     flex: none;
     display: grid;

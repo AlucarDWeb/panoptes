@@ -219,3 +219,10 @@ Observed across all 6 screens (`Welcome`, `Saved`, `Edit top`, `Edit scrolled`, 
 - Done on 2026-12-27 with the `panoptes-dev` workflow: Sonnet built it, DeepSeek ran the gate, Opus reviewed; both passed the first time. The tests are the five `s1_`…`s5_` functions in `tests/studio.py`.
 - Known and accepted: wrapping assumes that a mono character is at most 0.62 of the font size, so a wider font could overflow; the last line can start with "·"; a wide link label beside a very tall row may be partly covered by a card; `check_wires` accepts a wire that ends on any card, not only on its own.
 - `cd` in this user's zsh runs `eza` (`chpwd` in `.zshrc`), which hung in Claude Code's shell. Tell agents not to use `cd`. It may also explain the nested `claude -p` that hung in «Run guide and first own workflow»; not verified.
+
+## Workflow templates
+
+- `templates.luau` holds the starting points; the host builds the graph and the page lists them. Adding one means one entry in `templates.list` and one line in `TEMPLATES` in `tests/templates.py`, which saves each of them.
+- Templates have no models. Only Builders and Reviewers need one to save; the agent that runs the workflow does the other steps itself.
+- `draft.template` is set only while the steps and links are untouched. The first edit, or an applied Carly proposal, clears it and hides «Start from».
+- Not done: templates saved by the user, and applying a template to an existing workflow.
