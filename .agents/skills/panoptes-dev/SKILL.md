@@ -46,7 +46,7 @@ The workflow definition below describes the steps, roles, skills and links.
       "from": "reviewer",
       "id": "review-pass",
       "outcome": "pass",
-      "to": "release"
+      "to": "pull-request"
     },
     {
       "from": "reviewer",
@@ -111,14 +111,14 @@ The workflow definition below describes the steps, roles, skills and links.
       "title": "Reviewer"
     },
     {
-      "id": "release",
-      "instructions": "Only after the review passed. Do it yourself: it needs the user's answers.\n1. Update HANDOFF.md and PLAN.md with results, decisions and open points.\n2. Choose the next version by SemVer from the last v* tag: a fix is a patch, a new feature is a minor, a change that breaks saved workflows is a major (a minor while below 1.0). Set it in plugin.toml and add it to CHANGELOG.md (create it if missing) with what changes for the person who uses Panoptes.\n3. If the version is the only thing that changed after the review, run the P1 suite again; if any code changed, stop: it needs the gate and the review again.\n4. Check for secrets and personal data. Create a branch from main, commit, push the branch and open a pull request to main with gh pr create: what changes, the scenarios, the test and review results, and the known limits. Never commit or push on main directly.\n5. Give the user the link and stop. The user merges, unless the workflow has autoMerge: true. If the code changes in the pull request, it needs the gate and the review again.\n6. After the merge, show the version and the notes and ask one question: publish this release? After a clear yes, tag v<version> on the merge commit on main, push the tag, and run gh release create with the same notes. Check that the release is online and points at that commit.\nNever change the repository's visibility, force-push, move an existing tag, or replace a published release. If the repository is public and has no LICENSE or README.md, do not publish: tell the user. Ask before reloading the plugin.",
+      "id": "pull-request",
+      "instructions": "Only after the review passed. Do it yourself: it needs the user's answers.\n1. Update HANDOFF.md and PLAN.md with results, decisions and open points.\n2. Add what changes for the person who uses Panoptes to «Unreleased» in CHANGELOG.md. Leave the version in plugin.toml alone.\n3. Run the P1 suite again. If any code changed after the review, stop: it needs the gate and the review again.\n4. Check for secrets and personal data. Create a branch from main, commit, push the branch and open a pull request to main with gh pr create: what changes, the scenarios, the test and review results, and the known limits. Never commit or push on main directly.\n5. Give the user the link and stop. The user merges, unless the workflow has autoMerge: true. If the code changes in the pull request, it needs the gate and the review again.\nNo tags or releases while the repository is private. Never change its visibility or force-push. Ask before reloading the plugin.",
       "kind": "task",
-      "title": "Release"
+      "title": "Pull request"
     },
     {
       "id": "handoff",
-      "instructions": "The task did not pass. Update HANDOFF.md and PLAN.md with what was done, why it stopped and the open points, and return a short report for the user. Never commit, release or reload the plugin.",
+      "instructions": "The task did not pass. Update HANDOFF.md and PLAN.md with what was done, why it stopped and the open points, and return a short report for the user. Never commit, open a pull request or reload the plugin.",
       "kind": "task",
       "model": {
         "effort": "high",
