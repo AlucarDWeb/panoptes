@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from p1 import copy_shots, sandbox, serve, shot_destination, until, run_guide
+from p1 import copy_shots, sandbox, serve, shot_destination, until, check_roles
 from p2 import SLUG, document, fill_title, fixture, on_disk, open_workflow, preview, save, select
 
 PRIVATE_TITLE = "Synthetic private title marker"
@@ -239,7 +239,7 @@ def drive(t, work, checkout, target, original):
     assert build["skills"] == [SLUG] and build["instructions"] == "Build it."
     links = {e["id"]: (e["from"], e["to"]) for e in created["edges"]}
     assert created["entry"] == "research" and links["e1"] == ("research", "build") and links["e4"] == ("gate", "build"), created
-    assert raw.encode().endswith(run_guide()), "A new workflow says how to run it"
+    check_roles(created_path)
     print("Tern P3: Carly-assisted new workflow creation (brief -> multi-step/gate/review patch -> human Apply -> Save v2) succeeded.")
     return (review,)
 

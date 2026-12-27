@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from claude import stored
-from p1 import copy_shots, run_guide, sandbox, serve, shot_destination, until
+from p1 import check_roles, copy_shots, sandbox, serve, shot_destination, until
 from p2 import select, set_model
 
 # Each template: steps, links, and the steps that need a model before saving.
@@ -88,7 +88,7 @@ def drive(t, work, checkout):
         assert {s["id"]: s["model"] for s in graph["steps"] if "model" in s} == {
             step: {"selector": "fixture/" + step, "effort": "high"} for step in needs}
         assert all(s["instructions"] for s in graph["steps"])
-        assert target.read_bytes().endswith(run_guide())
+        check_roles(target)
     print("Tern templates: all four save as valid workflows with only the chosen models.")
 
     t.ctl("size 610 980 1")
