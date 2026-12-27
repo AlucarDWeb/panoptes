@@ -46,7 +46,7 @@ The workflow definition below describes the steps, roles, skills and links.
       "from": "reviewer",
       "id": "review-pass",
       "outcome": "pass",
-      "to": "handoff"
+      "to": "release"
     },
     {
       "from": "reviewer",
@@ -111,8 +111,14 @@ The workflow definition below describes the steps, roles, skills and links.
       "title": "Reviewer"
     },
     {
+      "id": "release",
+      "instructions": "Only after the review passed. Do it yourself: it needs the user's answers.\n1. Update HANDOFF.md and PLAN.md with results, decisions and open points.\n2. Choose the next version by SemVer from the last v* tag: a fix is a patch, a new feature is a minor, a change that breaks saved workflows is a major (a minor while below 1.0). Set it in plugin.toml and add it to CHANGELOG.md (create it if missing) with what changes for the person who uses Panoptes.\n3. If the version is the only thing that changed after the review, run the P1 suite again; if any code changed, stop: it needs the gate and the review again.\n4. Show the user the version, the notes and the files, and ask one question: publish this release? Without a clear yes, stop here and leave everything uncommitted.\n5. After the yes: check for secrets and personal data, commit, push main, tag v<version> on that commit, push the tag, and run gh release create with the same notes. Check that the release is online and points at that commit.\nNever change the repository's visibility, force-push, move an existing tag, or replace a published release. If the repository is public and has no LICENSE or README.md, do not publish: tell the user. Ask before reloading the plugin.",
+      "kind": "task",
+      "title": "Release"
+    },
+    {
       "id": "handoff",
-      "instructions": "Update HANDOFF.md and PLAN.md with results, decisions, and open points. Report results and open questions. Ask the user before reloading the plugin. Never commit.",
+      "instructions": "The task did not pass. Update HANDOFF.md and PLAN.md with what was done, why it stopped and the open points, and return a short report for the user. Never commit, release or reload the plugin.",
       "kind": "task",
       "model": {
         "effort": "high",

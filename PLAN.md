@@ -205,6 +205,15 @@ Then one real step, probably the hard review. The orchestrator only after that w
 
 **Acceptance:** a real Metis task completes a review run by Claude Code.
 
+### Before the repository becomes public
+
+Decided on 2026-12-27: it stays private and as it is for now; clean everything then.
+
+- `HANDOFF.md` and `PLAN.md` hold local paths and Metis details, and are in the Git history
+  from the first commit: move them out and publish with a new history.
+- Add `README.md` and a `LICENSE` that the owner chooses. The Release step of `panoptes-dev`
+  refuses to publish from a public repository without them.
+
 ### Trial — Tern's browser for prototype work
 
 After Metis task 173a, on a copy of the prototype. No Panoptes code: if it works, it
