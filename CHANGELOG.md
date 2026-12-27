@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- In new workflows, only a review runs without commands. Steps that reproduce or check something can run
+  them, and each step's report goes to a file so that it cannot get lost.
 - Flowchart cards show the model and effort in full. Long names continue on the next line and the card
   grows with them, also when the step ID is long.
 - The exported SVG shows the same full text.
