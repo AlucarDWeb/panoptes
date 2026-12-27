@@ -348,7 +348,7 @@ local function content(editor, state, snap, want_focus)
         local group = el(form, "group", "div", { class = "pa-field" })
         el(group, "label", "label", { text = "Workflow JSON", ["for"] = "pa-conversion-json" })
         el(group, "json", "textarea", {
-            id = "pa-conversion-json", maxlength = tostring(128 * 1024), spellcheck = "false",
+            id = "pa-conversion-json", value = state.import_restored or "", maxlength = tostring(128 * 1024), spellcheck = "false",
             placeholder = '{\n  "version": 2\n}', ["aria-label"] = "Workflow JSON",
             on = { input = send("conversion-json") },
         })
