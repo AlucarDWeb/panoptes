@@ -36,14 +36,25 @@ local function run(state, cx, request, apply)
 end
 
 -- A confirmation leaves by itself; errors stay until the next action.
-local function notify(state, cx, text, ms)
+local function arm_notice(state, cx)
+    if not state.notice then return end
+    local remaining = (state.notice_until or 0) - math.floor(tern.now())
+    if remaining <= 0 then
+        state.notice, state.notice_until = nil, nil
+        return
+    end
     local id = (state.notice_id or 0) + 1
-    state.notice, state.notice_id = text, id
-    tern.timer(ms, function()
+    state.notice_id = id
+    tern.timer(remaining, function()
         if state.unmounted or state.notice_id ~= id or not state.notice then return end
-        state.notice = nil
+        state.notice, state.notice_until = nil, nil
         cx:render()
     end)
+end
+
+local function notify(state, cx, text, ms)
+    state.notice, state.notice_until = text, math.floor(tern.now()) + ms
+    arm_notice(state, cx)
 end
 
 local function fetch_models(state, cx, force)
@@ -235,9 +246,40 @@ tern.on("message", function(ev)
     return { error = "Unexpected Panoptes save response." }
 end)
 
+local function tag_graph(graph)
+    if type(graph) ~= "table" then return end
+    if type(graph.steps) == "table" then tern.json.array(graph.steps) end
+    if type(graph.edges) == "table" then tern.json.array(graph.edges) end
+end
+
 tern.block.define("workflow", {
-    init = function(_, args)
-        return { path = args[1] or "", path_gen = 0, view = "flow", skill_query = "" }
+    init = function(cx, args, saved)
+        local state = { path = args[1] or "", path_gen = 0, view = "flow", skill_query = "" }
+        if type(saved) ~= "table" then return state end
+        if type(saved.path) == "string" then state.path = saved.path end
+        if type(saved.path_gen) == "number" then state.path_gen = saved.path_gen end
+        if table.find({ "flow", "models", "settings" }, saved.view) then state.view = saved.view end
+        for _, key in ipairs({ "checkout", "skill", "source", "edit", "preview", "sources" }) do
+            if type(saved[key]) == "table" then state[key] = saved[key] end
+        end
+        if type(saved.import) == "string" then state.import = saved.import end
+        if type(saved.inspect) == "string" then state.inspect = saved.inspect end
+        if type(saved.error) == "string" then state.error = saved.error end
+        if type(saved.notice) == "string" then state.notice = saved.notice end
+        if type(saved.notice_until) == "number" then state.notice_until = saved.notice_until end
+        arm_notice(state, cx)
+        return state
+    end,
+    save = function(state)
+        tag_graph(state.edit and state.edit.graph)
+        tag_graph(state.skill and state.skill.graph)
+        tag_graph(state.preview and state.preview.graph)
+        return {
+            path = state.path, path_gen = state.path_gen, checkout = state.checkout,
+            skill = state.skill, source = state.source, edit = state.edit, preview = state.preview,
+            sources = state.sources, import = state.import, inspect = state.inspect, view = state.view,
+            error = state.error, notice = state.notice, notice_until = state.notice_until,
+        }
     end,
     title = function() return "Panoptes" end,
     model = function(state)
