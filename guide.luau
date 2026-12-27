@@ -44,19 +44,26 @@ when the step has them, otherwise `always`. A step without links ends the workfl
 
 **Starting an agent.** Use these commands, not a subagent tool of your own, which may run another
 model. Write the brief in a temporary file outside the repository, then run it from
-the repository folder. `$id` is a new lowercase UUID; keep it to resume.
+the repository folder. `$id` is a new lowercase UUID; keep it to resume. `$out` is a new file next
+to the brief for each run: it holds the step's report.
 
 ```bash
 # No harness: omp
-omp -p --model "$selector" --thinking "$effort" --session-id "$id" "@$brief" </dev/null
+omp -p --model "$selector" --thinking "$effort" --session-id "$id" "@$brief" </dev/null >"$out" 2>"$out.err"
 # "harness": "claude-code". $model is the selector without "anthropic/"
-claude -p --model "$model" --effort "$effort" --session-id "$id" --output-format json <"$brief"
+claude -p --model "$model" --effort "$effort" --session-id "$id" --output-format json <"$brief" >"$out" 2>"$out.err"
 ```
 
 - To resume, use `--resume="$id"` instead of `--session-id`, with the new brief.
-- For a step that only reads, add `--no-tools --tools read,grep,glob` in omp, or
-  `--permission-mode dontAsk --allowedTools "Read,Grep,Glob"` in Claude Code, and put the
-  diff in the brief. A Claude Code step that writes needs `--permission-mode auto`.
+- Only a `kind: review` step runs without commands: add `--no-tools --tools read,grep,glob` in omp,
+  or `--permission-mode dontAsk --allowedTools "Read,Grep,Glob"` in Claude Code, and put the diff in
+  the brief.
+- Every other step must be able to run commands, also when it may not edit the code: it has to
+  reproduce, test or measure. In Claude Code add `--permission-mode auto`. If it may not edit, say so
+  in the brief and check with `git status` afterwards.
+- A step prints nothing until it ends, often for many minutes. That is normal: wait for it, and do not
+  read its streams. Then read the whole report in `$out` (in Claude Code's JSON, the `result` field)
+  and give it to the next step.
 - A nonzero exit, or `is_error` in Claude Code's JSON, means that the step did not finish.
 - Set a time limit that suits the step. If it passes, stop that process, check what it left with
   `git status`, and resume it once; if it hangs again, stop and tell the user.

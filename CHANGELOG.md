@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- In new workflows, only a review runs without commands. Steps that reproduce or check something can run
+  them, and each step's report goes to a file so that it cannot get lost.
 - Saving a skill in the folder that Tern loads Panoptes from no longer closes the workflow. After any reload
   Panoptes comes back to the same place, with an unsaved draft still there. A Carly proposal must be asked again.
 - Flowchart cards show the model and effort in full. Long names continue on the next line and the card
