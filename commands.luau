@@ -48,12 +48,14 @@ local subagents = {
 **Subagent in Pi.** Use your `subagent` tool. If you do not have it, use a Tern tab.
 
 - `model`: all that follows `--model` in the command, effort included, such as %s.
-- `agent`: `reviewer` for a `kind: review` step, otherwise `delegate`. `async`: false. A reviewer
-  can't run commands here, so put the diff in its `task`.
+- `agent`: `reviewer` for a `kind: review` step, otherwise `delegate`. A reviewer can't run commands
+  here, so put the diff in its `task`.
+- Leave `async` out: with `async: false` Pi stops the step after 30 minutes. The call answers at once
+  with an ID. Then call `subagent_wait` with that `id` and `stopOnAttention: false`, and again until it
+  brings the report. Do not end your turn before.
 - When a link returns to the step, do not start another subagent. Continue the one you have: give
-  your message and the ID in its last result to `subagent_resume`. It answers with a new ID, and
-  `subagent_wait` with that one brings the report. If `subagent_resume` is not in your list of tools,
-  call it from a `codemode` script:
+  your message and its last ID to `subagent_resume`. It answers with a new ID: wait for that one in
+  the same way. If `subagent_resume` is not in your list of tools, call it from a `codemode` script:
   `return await tools.subagent_resume({ id: "ID", message: "MESSAGE" })`.
 ]==],
 }
@@ -86,9 +88,10 @@ tern send BLOCK paste "Read BRIEF and follow it." && tern send BLOCK keys enter
 ```
 
 - `done`: read the report.
-- `still working`: wait again. After half an hour, see with `tern capture BLOCK` if it still moves.
-- Only `no report yet`, or an error: read the tab with `tern capture BLOCK`. It shows what went wrong,
-  such as a refused login or a spent quota.
+- `still working`: wait again. After half an hour, see with `tern capture BLOCK --surfaces` if it still
+  moves.
+- Only `no report yet`, or an error: read the tab with `tern capture BLOCK --surfaces`. It shows what
+  went wrong, such as a refused login or a spent quota.
 - A question in the tab, such as whether to trust the folder, is for the user, and Tern shows it to
   them. Never answer it yourself: wait again.
 - Once no link can lead back to the step, close its tab with `tern close BLOCK`.

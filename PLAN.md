@@ -201,20 +201,16 @@ policy and move to the step's backup when a quota error stops it (`resolve-model
 no more `jq`; the two links in `.claude/skills`; «Steps in Claude Code» in the factory skill,
 where such a step is a `claude -p` job of the task orchestrator.
 
-**Left in Metis, each with the owner's yes:**
+**Done in Metis (2026-12-29):** Pi takes the place of Claude Code. The task orchestrator and the hard
+review run on Opus 5.6 in Pi, the hard builder on Sonnet 5.6 in Pi, and the researcher has a backup
+there; the other steps stay in omp. The factory skill has its «Commands», and `AGENTS.md` and
+`.omp/RULES.md` follow the new rule. No step is a hidden `claude -p` job any more. Rehearsed on a toy
+repository; see «Commands in the skill» in `HANDOFF.md`.
 
-1. Choose the harness of each step. The factory gives `task-orchestrator` to Claude Code, while its
-   own skill says that it cannot run there yet, so a run started today would stop at that step.
-2. Align the factory skill, `AGENTS.md` and `.omp/RULES.md` with the new rule. The first two still make
-   a Claude Code step a `claude -p` job, never a tab, and do not know Pi. `.omp/RULES.md` still asks for
-   Herdr tabs, without the exception that `AGENTS.md` makes for the factory.
-3. Save the workflow once with this version, so that it gets its commands. Task worktrees start from
-   `main`, so merge all this before the run.
+**Left:** one real task. Before it, the owner has to trust `~/Dev/metis-worktrees` in Pi: without that,
+the orchestrator stops at Pi's question.
 
-Then one real step in another harness, probably the hard review.
-
-**Acceptance:** a real Metis task completes a review run by Claude Code, or by Pi if the owner
-replaces Claude Code with it.
+**Acceptance:** a real Metis task completes a review run by Pi.
 
 ### Before the repository becomes public
 

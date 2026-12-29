@@ -152,6 +152,8 @@ def drive(t, work, targets):
     assert b"\n```\n\n" + part[0] + b"\nText below.\n" in first
     text = part[0].decode()
     assert all(name in text for name in ("Subagent in omp", "Subagent in Pi", "Claude Code: always a Tern tab", "Tern tab.**")), text
+    # omp draws on a surface of Tern, which a plain capture leaves out.
+    assert text.count("tern capture BLOCK --surfaces`") == text.count("tern capture") == 2, text
     commands_run(work, text)
     assert title(t, target, "all", "Second") == first.replace(b'"First"', b'"Second"')
 
