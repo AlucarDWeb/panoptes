@@ -1,4 +1,5 @@
 local roles = require("./roles")
+local harnesses = require("./harnesses")
 local workflow = require("./workflow")
 local editor = {}
 
@@ -37,7 +38,7 @@ function editor.new(graph, slug, opts)
         gen = 0, skill_input = "",
         -- A new ID being typed; it applies on Rename, when leaving the item, or on Review & save.
         id_input = nil,
-        model_picker = nil, model_query = "", model_custom = false,
+        model_picker = nil, model_harness = "omp", model_query = "", model_custom = false,
         ids = ids, serial = { step = 0, edge = 0 },
     }
 end
@@ -185,6 +186,14 @@ function editor.apply(draft, ev)
             draft.selected = target_id
         end
         set_model_picker(draft, if draft.model_picker == value then nil else value)
+        -- Start on the harness of the model set now. A new backup starts where the main model runs.
+        local at = index(steps, draft.selected)
+        local model = at and steps[at].model
+        if model and (value == "backup" or value:match("/backup$")) then model = model.backup or model end
+        draft.model_harness = harnesses.of(model)
+        return false
+    elseif action == "pick-harness" and harnesses.labels[value] then
+        draft.model_harness = value
         return false
     elseif action == "close-model-picker" then
         set_model_picker(draft, nil)
@@ -203,7 +212,7 @@ function editor.apply(draft, ev)
             owner[key] = nil
         else
             set_model_field(owner, key, "selector", selector)
-            owner[key].harness = if harness == "claude-code" then harness else nil
+            owner[key].harness = harnesses.stored(harness)
         end
         draft.gen += 1
         set_model_picker(draft, nil)
@@ -307,8 +316,7 @@ function editor.apply(draft, ev)
         local owner, key = model_slot(steps, step.id .. (if is_backup then "/backup" else ""), si)
         if not owner then return false end
         set_model_field(owner, key, "selector", value)
-        -- A typed selector is omp's; Claude Code models come from its list.
-        if owner[key] then owner[key].harness = nil end
+        if owner[key] then owner[key].harness = harnesses.stored(draft.model_harness) end
         -- Keep the custom field open if the catalog finishes loading while someone types in it.
         draft.model_custom = true
     elseif edge and action == "destination" and index(steps, value) then

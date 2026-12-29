@@ -464,7 +464,7 @@ def edit_plan(request, current, staged):
     markdown = request.get("markdown")
     if type(offset) is not int or not 0 <= offset <= len(current) or not isinstance(old, str):
         raise Refused("This edit is not valid.")
-    if (old and not old.endswith("\n")) or (not old and (offset == 0 or current[offset - 1] != ord("\n"))):
+    if not old and (offset == 0 or current[offset - 1] != ord("\n")):
         raise Refused("This edit is not valid.")
     if (
         eol not in ("\n", "\r\n") or not isinstance(markdown, str)
@@ -480,6 +480,11 @@ def edit_plan(request, current, staged):
     end = offset + len(old)
     # A diff normalizes line endings for display; do not save an invisible EOL-only change.
     old_lf = old.replace(b"\r\n", b"\n")
+    if old and not old.endswith(b"\n"):
+        # An edit takes whole lines. Only the last one of the file can lack its ending.
+        if end != len(current):
+            raise Refused("This edit is not valid.")
+        old_lf += b"\n"
     if old_lf == new:
         raise Refused("Nothing changed yet.")
     new_size = len(new) + (new.count(b"\n") if eol == "\r\n" else 0)
@@ -548,9 +553,54 @@ def model_ratings(providers):
     return ratings
 
 
+def program(name):
+    return shutil.which(name) or shutil.which(name, path=os.path.expanduser("~/.local/bin"))
+
+
+def pi_efforts(model):
+    """The efforts Pi offers for a model. It hides the two highest unless the model lists them."""
+    if not model.get("reasoning"):
+        return ["off"]
+    listed = model.get("thinkingLevelMap") or {}
+    levels = [level for level in ("off", "minimal", "low", "medium", "high") if listed.get(level, level) is not None]
+    return levels + [level for level in ("xhigh", "max") if listed.get(level) is not None]
+
+
+def pi_models():
+    """Pi's own model list. It answers before any prompt, so it costs no tokens."""
+    binary = program("pi")
+    if not binary:
+        return []
+    try:
+        proc = subprocess.run(
+            [binary, "--mode", "rpc", "--no-session"],
+            input=b'{"type":"get_available_models"}\n',
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=GIT_BUDGET,
+            cwd="/",
+            check=False,
+        )
+        # Its extensions write other lines first.
+        reply = next(line for line in proc.stdout.splitlines() if b'"get_available_models"' in line)
+        items = {}
+        for model in json.loads(reply)["data"]["models"]:
+            selector = f"{model['provider']}/{model['id']}"
+            items[selector] = {
+                "provider": model["provider"],
+                "harness": "pi",
+                "selector": selector,
+                "name": str(model.get("name") or model["id"]),
+                "thinking": pi_efforts(model),
+            }
+    except (OSError, subprocess.TimeoutExpired, StopIteration, ValueError, KeyError, TypeError, AttributeError):
+        raise Refused("Pi did not list its models.") from None
+    return sorted(items.values(), key=lambda m: (m["provider"], m["name"], m["selector"]))
+
+
 def claude_models():
     """Claude Code's own model list. The handshake answers before any prompt, so it costs no tokens."""
-    binary = shutil.which("claude") or shutil.which("claude", path=os.path.expanduser("~/.local/bin"))
+    binary = program("claude")
     if not binary:
         return []
     request = {"type": "control_request", "request_id": "models", "request": {"subtype": "initialize"}}
@@ -579,7 +629,7 @@ def claude_models():
                 if entry["value"] == "default" or not re.fullmatch(r"claude-[a-z0-9-]+", model):
                     continue
                 items.setdefault(model, {
-                    "provider": "Claude Code",
+                    "provider": "anthropic",
                     "harness": "claude-code",
                     "id": model,
                     "selector": f"anthropic/{model}",
@@ -594,18 +644,18 @@ def claude_models():
 
 
 def list_models():
-    """Both catalogs. One that fails leaves a note and does not hide the other."""
-    with concurrent.futures.ThreadPoolExecutor(1) as pool:
-        claude = pool.submit(claude_models)
-        items, notes = [], []
-        for load in (claude.result, omp_models):
+    """The models of every harness. One that fails leaves a note and does not hide the others."""
+    loaders = {"omp": omp_models, "pi": pi_models, "claude-code": claude_models}
+    items, notes = [], {}
+    with concurrent.futures.ThreadPoolExecutor(len(loaders)) as pool:
+        for harness, loading in {harness: pool.submit(load) for harness, load in loaders.items()}.items():
             try:
-                items.extend(load())
+                items.extend(loading.result())
             except Refused as err:
-                notes.append(str(err))
+                notes[harness] = str(err)
     if notes and not items:
-        raise Refused(" ".join(notes))
-    return {"models": items, **({"note": " ".join(notes)} if notes else {})}
+        raise Refused(" ".join(notes.values()))
+    return {"models": items, **({"notes": notes} if notes else {})}
 
 
 def omp_models():

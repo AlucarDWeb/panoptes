@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 
-from claude import stand_ins
+from harness import stand_ins
 from p1 import LEGACY, SLUG, check_roles, expected_v2_bytes, sandbox, serve, until
 from p2 import select
 

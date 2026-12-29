@@ -18,7 +18,8 @@ Phases 1–5 below are done in the uncommitted working tree. Sections 2–3 are 
 - **Intelligence scores** (`IQ 61`) come from the `int` field in omp's private `~/.omp/agent/models.db`, opened read-only: `omp models --json` leaves them out. If omp changes that cache, the scores disappear and nothing else breaks.
 - **Export SVG** (Flow heading, for saved workflows, read-only snapshots and drafts): `svg.luau` redraws the shared layout as a standalone file with fixed light and dark colours. `storage.py` `export_svg` writes it to the Downloads folder as `<slug>.svg`, then `-2`, `-3`…; it never replaces a file and never writes to the repository. A change to the cards in `graph-ui.luau` needs the same change in `svg.luau`. The model lines and card boxes are already shared: see «Flowchart cards».
 - **Test polling**: `until` in `tests/p1.py` polls every 100 ms. At 30 ms the queries starve headless Tern's own `docs:edit`/`docs:save`, and saves appear to hang.
-- **Run at most three or four suites at once.** On a saturated machine Tern reports `UI initialization exceeded 50ms` when opening the pane. Measured with eight Terns: 5.4% of opens before the overhaul, 7.8% after; 0 of 470 for both on an otherwise idle machine.
+- **Clicks in tests**: `wait MS` moves only the app's clock. After a click, poll or leave real time (10 ms was enough even with Pi's 461 models), or you read the page from before. A click sent while the page is still moving, for example because an error bar has just gone, hits what is beside its target: wait for the bar to go first, as `type_model` in `tests/harness.py` does.
+- **Run at most three or four suites at once.** On a saturated machine Tern reports `UI initialization exceeded 50ms` when opening the pane. Measured with eight Terns: 5.4% of opens before the overhaul, 7.8% after; 0 of 470 for both on an otherwise idle machine. On 2026-12-29, 1 of about 500 with eight Terns, both without and with the choice of harness. A suite that cannot find `#pa-path` right after the start usually met this: run it again alone.
 
 ---
 
@@ -40,6 +41,7 @@ Phases 1–5 below are done in the uncommitted working tree. Sections 2–3 are 
   - `python3 -B tests/checkouts.py`
   - `python3 -B tests/studio.py` (added by the overhaul)
   - `python3 -B tests/reload.py` (real reloads: saves inside the loaded plugin folder, drafts, conversion)
+  - `python3 -B tests/harness.py` (omp, Pi and Claude Code in the picker) and `python3 -B tests/commands.py` (the commands written in the skill)
 
 ### Non-Negotiable Invariants (Preserve Across Overhaul)
 1. **Security & filesystem safety**: Never weaken `storage.py` symlink/path/revision/common-git-dir/snapshot guards, `window.luau` native-editor conflict check, or `panoptes-save://` explicit human-save gating.
@@ -194,25 +196,45 @@ Observed across all 6 screens (`Welcome`, `Saved`, `Edit top`, `Edit scrolled`, 
 - A Carly `set_model` proposal keeps the backup, unless it became the main model.
 - Panoptes only stores the choice. In Metis, the factory skill tells the agent to use the backup when a quota error stops the step; there is no resolver script.
 
-## Claude Code
+## Harnesses
 
-- omp runs a model unless it has `harness: "claude-code"`, on the main model or on the backup, each on its own. omp is never written, so older workflows keep their bytes. There is no separate field: picking from the «Claude Code» group of the picker sets it; picking an omp model or typing a selector clears it.
+- omp runs a model unless it has `harness: "pi"` or `harness: "claude-code"`, on the main model or on the backup, each on its own. omp is never written, so older workflows keep their bytes. `harnesses.luau` has the names and their order, for the host and for the page.
+- The picker has one tab for each harness (`draft.model_harness`). It opens on the harness of the model set now; a model, picked or typed, gets the harness of the open tab. Looking at another tab changes nothing.
+- There is no setting for the harness of the agent that runs the workflow, on purpose: whether a step is a subagent or a Tern tab depends on who starts it, and in Metis a step (the task orchestrator) starts other steps. Agents know their own harness from their system prompt. See «Commands in the skill».
+- `pi_models()` in `storage.py` asks Pi over RPC (`get_available_models`, about a second, no prompt, no tokens). Pi lists every model of a logged-in provider, 461 on this machine and 409 of them OpenRouter's, so the picker shows 50 for each provider and the filter finds the rest. A listed model can still fail: on 2026-12-29 the `opencode-go` login of Pi was refused (401).
+- If a harness's list fails, only its tab says so. Without the program its tab is empty and says how to get it.
 - Claude Code only takes full names, `anthropic/claude-…`; short names such as `opus` move to newer models.
-- `claude_models()` in `storage.py` gets models and efforts from Claude Code's start-up handshake, which sends no prompt and costs no tokens. If it fails, omp's list stays and the picker says why. Without `claude` installed the group is absent. The handshake is not a documented interface: check it after a Claude Code update.
+- `claude_models()` in `storage.py` gets models and efforts from Claude Code's start-up handshake, which sends no prompt and costs no tokens. The handshake is not a documented interface: check it after a Claude Code update.
 - Quota: the same handshake answers a `get_usage` control request with `rate_limits.five_hour` and `seven_day` (`utilization` in percent, `resets_at`). Nothing uses it: Metis's agents move to the backup on the quota error itself.
-- Self-review protection compares Claude models by name, across harnesses and providers.
+- Self-review protection compares models by name, across harnesses and providers: the last part of the selector, without a date (`-20261214`, `-2026-12-14`, `-12-2026`, `-12-14`, `-1214`), and for OpenRouter without the suffix (`:free`). Elsewhere a tag can be another model (`ollama/x:8b`), so it counts.
 - Claude Code does not read `.agents/skills`. The inspector names a step's skills missing from `.claude/skills` (repository or home); it is a warning and does not block Save. Branch snapshots do not have the check.
-- Tern limits a Carly export's `doc` to 1024 bytes; `propose` is at 1021. Over the limit the whole plugin fails to load.
-- Tests never run the real `claude`: `sandbox()` points to `<work>/claude-bin`. The suite is `tests/claude.py`.
+- Tern limits a Carly export's `doc` to 1024 bytes; `propose` is at 1022. Over the limit the whole plugin fails to load.
+- Tests never run the real `pi` or `claude`: `sandbox()` points to `<work>/bin`. The suite is `tests/harness.py`.
+
+## Commands in the skill
+
+- At every save `commands.luau` writes the part «Commands» between `<!-- panoptes:commands: … -->` and `<!-- /panoptes:commands -->`: the exact command of each step and backup, when a step is a subagent and when a Tern tab, how to wait for it and how to continue it. It depends only on the graph, names only the harnesses in use, and goes away when no step has a model. The rest of the file stays the person's.
+- The first save puts it right below the workflow block, above the guide. If someone moves it, it stays there. Older files get it at their next save. It says that it wins over other text in the file, because older guides still tell agents to start steps with `claude -p`.
+- `preview_update` returns the JSON, the commands and the text between them as one edit (`span`), so `storage.py` still checks and writes one stretch of the file. Damaged, repeated or misplaced marks stop Save and say what to delete. A draft kept from before this feature saves only the JSON.
+- **The rule**: the step's harness is the one of the agent that starts it → its own subagent; another one → a visible Tern tab. Claude Code always gets a tab, because its subagents take only short model names. So does a step that starts other steps. Agents are told never to start a step as a hidden process, with `-p` or `&`: the owner wants to see them.
+- Measured on 2026-12-29, and the reason for much of the text:
+  - omp 19.8.16: the `task` tool takes `provider/id:effort`, but only for models omp is set up to use (chat roles, the agent's own, the parent's); for the others the text says to use a tab. `write` to `agent://<name>` continues a subagent. A command can run for 300 seconds, so each wait lasts 240.
+  - Pi 1.12.0 with pi-subagents 0.91: the `subagent` tool takes the same form; without the effort the subagent ran at Pi's default level (`high` here), not at the step's. With codemode on, as here, the session has only `subagent` and `subagent_wait`: `subagent_resume` must be called from a script. A continued subagent keeps its model and effort and gets a new ID. Pi's `reviewer` has no shell.
+  - Tern: `tern agents wait` ends with 124 when the time is up and 1 when the agent is gone. An agent that has just started counts as idle, so only the report file says that a step is done.
+  - Pi and Claude Code ask once for each folder whether to trust it. Tern shows the question to the person, and no command answers it. In Pi, trusting the parent folder covers every worktree in it.
+- Tried with real agents on a toy workflow (write, a review that fails once, write again, review, log): 14 runs, six started by omp and eight by Pi; 13 ended as they should. Two mistakes of the Pi runner led to a correction of the text: it dropped the effort, and it started a new subagent instead of continuing the first. After that, four runs out of four continued it. A Claude Code tab was tried alone, two rounds each for a task and a review.
+- The run that failed: the omp runner, DeepSeek V4.1 Flash through `opencode-go`, read the workflow and then began to decode a string that nobody had given it. The string is nowhere in its input, so the fault is the model's or the provider's. Metis's coordinator uses the same model.
+- Not tried with real agents: a whole workflow with a Claude Code step, a backup after a real quota error, a step that starts other steps.
+- `tests/commands.py` runs the shell commands of the text in bash and zsh, with stand-ins for `tern` and `sleep`.
 
 ## Run guide and first own workflow
 
-- `guide.luau` is the text «How to run it» that every new workflow gets below its block: how to follow links, retries and complexity, start and resume steps in omp and Claude Code, use a backup, and when to stop. It does not depend on the graph. After creation it belongs to the person: updates and conversions never touch it, so older files do not have it.
+- `guide.luau` is the text «How to run it» that every new workflow gets below its block: how to follow links, retries and complexity, use a backup, and when to stop. It does not depend on the graph. How to start and continue a step is in «Commands in the skill». After creation it belongs to the person: updates and conversions never touch it, so older files do not have it.
 - Tried on 2026-12-27 in a scratch repository: Sonnet, given only the file, ran a four-step workflow with a Claude Code builder and an omp reviewer, twice out of three. In the first try the nested `claude -p` hung without output; the cause is unknown and it did not happen again.
 - **Roles come first.** Until 2026-12-27 the runner did the entry step itself when it already ran on its model. The owner found it unclear who did what, and asked for explicit roles. Now «You are the runner» stands above the block (`preview_new_v2` in `workflow.luau`), a step with a `model` always goes to a new agent, and the guide opens with a role table and a plan to show. Tried once with the same runner on a toy repository and a one-line request: all four agents ran on their models, in order, and the user's uncommitted file stayed out of the commit.
-- Lessons of the first `fix-bug` run (2026-12-27, PR #5): its runner started Reproduce with read-only tools, which took over 12 minutes and could not reproduce anything, and nearly lost the report while checking a silent process. Now only `kind: review` runs without commands, and each report goes to a file.
+- Lessons of the first `fix-bug` run (2026-12-27, PR #5): its runner started Reproduce with read-only tools, which took over 12 minutes and could not reproduce anything, and nearly lost the report while checking a silent process. Now only `kind: review` runs without commands.
 - `maxRounds` counts how many times a link is taken: with 2, the third failure exits. The interface says «2 retries».
-- Carly can change a step's ID with `rename_step`, and is told not to repeat limits in instructions. The `propose` doc is at 1020 of 1024 bytes.
+- Carly can change a step's ID with `rename_step`, and is told not to repeat limits in instructions.
 - `.agents/skills/panoptes-dev` is Panoptes's own workflow, created by the owner with Carly. Its IDs, two contradictory sentences and the guide were corrected by hand.
 
 ## Flowchart cards

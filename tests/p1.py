@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -14,7 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = (
     "plugin.toml", "host.luau", "window.luau", "ui.luau", "pane.css",
-    "controls.luau", "roles.luau", "templates.luau", "svg.luau", "workflow.luau", "guide.luau", "storage.luau", "storage.py", "editor.luau", "graph-ui.luau",
+    "controls.luau", "roles.luau", "harnesses.luau", "templates.luau", "svg.luau", "workflow.luau", "commands.luau", "guide.luau", "storage.luau", "storage.py", "editor.luau", "graph-ui.luau",
     "proposal.luau", "carly-host.luau", "carly-window.luau",
 )
 LEGACY = b"---\nname: legacy\ndescription: An existing legacy skill.\n---\n\nLegacy invocation guide.\n"
@@ -67,6 +68,11 @@ def check_roles(target):
     before, after = target.read_bytes().split(b"```panoptes-workflow\n", 1)
     assert b"**You are the runner.**" in before and b"never yours: start a new agent on that model" in before, before
     assert after.endswith(run_guide()) and b"**Roles.**" in run_guide(), after
+
+
+def without_commands(data):
+    """A file without the commands that Panoptes writes in it, and without the blank line above them."""
+    return re.sub(rb"\r?\n<!-- panoptes:commands.*?<!-- /panoptes:commands -->\r?\n", b"", data, count=1, flags=re.S)
 
 
 def run_guide():
@@ -389,11 +395,11 @@ def sandbox():
             (work / part).mkdir(mode=0o700)
         for file in PACKAGE:
             shutil.copyfile(ROOT / file, work / "package" / file)
-        # The user's Claude Code must not run from a test; a suite that needs one puts a stand-in here.
+        # The user's Pi and Claude Code must not run from a test; a suite that needs one puts a stand-in here.
         storage = work / "package" / "storage.py"
-        source, real = storage.read_text("utf-8"), 'shutil.which("claude") or shutil.which("claude", path=os.path.expanduser("~/.local/bin"))'
+        source, real = storage.read_text("utf-8"), 'shutil.which(name) or shutil.which(name, path=os.path.expanduser("~/.local/bin"))'
         assert source.count(real) == 1
-        storage.write_text(source.replace(real, f'shutil.which("claude", path={str(work / "claude-bin")!r})'), "utf-8")
+        storage.write_text(source.replace(real, f'shutil.which(name, path={str(work / "bin")!r})'), "utf-8")
         checkout = work / "checkout"
         subprocess.run(["git", "init", "-q"], cwd=checkout, env=env, check=True)
         yield work, checkout, env

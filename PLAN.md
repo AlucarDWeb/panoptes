@@ -184,30 +184,37 @@ create-and-reopen scenario. P4's runtime proof is recorded before presenting Pan
 as a workflow policy editor. The README documents the tested platforms and exact
 install command; the owner approves the license and public contents before publishing.
 
-### P6 — Claude Code support (in progress)
+### P6 — Steps in omp, Pi and Claude Code (in progress)
 
-On 2026-12-27 the owner moved this before the next factory run, which will mix omp and
-Claude Code. That run also tries the new rules: backup models, `check-pr.py`, the single
-board, at most three reviews, and Gherkin scenarios.
+On 2026-12-27 the owner moved this before the next factory run, which will mix harnesses.
+That run also tries the new rules: backup models, `check-pr.py`, the single board, at most
+three reviews, and Gherkin scenarios. On 2026-12-29 the owner added Pi, which may take the
+place of Claude Code in Metis, and asked that Panoptes write the commands of each step.
 
-**Done in Panoptes:** a harness on each model and backup, Claude Code's models and efforts
-in the picker, the missing-skill warning, and self-review protection across harnesses.
-See «Claude Code» in `HANDOFF.md`.
+**Done in Panoptes:** a harness on each model and backup, chosen in the picker with the models
+and efforts of omp, Pi and Claude Code; the commands of each step, written in the skill at every
+save; the missing-skill warning; self-review protection across harnesses and providers.
+See «Harnesses» and «Commands in the skill» in `HANDOFF.md`.
 
-**Done in Metis on 2026-12-27, uncommitted:** `resolve-model.py` and its tests are gone (the
-owner chose the minimum: agents read the binding from the frozen policy, and move to the
-step's backup when a quota error stops it); no more `jq`; the two links in
-`.claude/skills`; «Steps in Claude Code» in the factory skill. A Claude Code step is a
-`claude -p` job of the task orchestrator, not a Tern session. Tried in a scratch repository
-with a read-only review: skill found through the link, writes refused, second round on the
-same session, errors reported. Not tried: an engineer in Claude Code, and a real quota error.
+**Done in Metis (pull request #793, 2026-12-27):** agents read the binding from the frozen
+policy and move to the step's backup when a quota error stops it (`resolve-model.py` is gone);
+no more `jq`; the two links in `.claude/skills`; «Steps in Claude Code» in the factory skill,
+where such a step is a `claude -p` job of the task orchestrator.
 
-`AGENTS.md` in Metis allows it too. A task worktree starts from `main`, so these changes must be merged before the run.
+**Left in Metis, each with the owner's yes:**
 
-**Left:** that merge.
-Then one real step, probably the hard review. The orchestrator only after that works.
+1. Choose the harness of each step. The factory gives `task-orchestrator` to Claude Code, while its
+   own skill says that it cannot run there yet, so a run started today would stop at that step.
+2. Align the factory skill, `AGENTS.md` and `.omp/RULES.md` with the new rule. The first two still make
+   a Claude Code step a `claude -p` job, never a tab, and do not know Pi. `.omp/RULES.md` still asks for
+   Herdr tabs, without the exception that `AGENTS.md` makes for the factory.
+3. Save the workflow once with this version, so that it gets its commands. Task worktrees start from
+   `main`, so merge all this before the run.
 
-**Acceptance:** a real Metis task completes a review run by Claude Code.
+Then one real step in another harness, probably the hard review.
+
+**Acceptance:** a real Metis task completes a review run by Claude Code, or by Pi if the owner
+replaces Claude Code with it.
 
 ### Before the repository becomes public
 

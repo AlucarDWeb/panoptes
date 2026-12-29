@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from p1 import LEGACY, copy_shots, sandbox, serve, shot_destination
+from p1 import LEGACY, copy_shots, sandbox, serve, shot_destination, without_commands
 from p2 import fixture, menu_choice
 
 SLUG = "legacy-policy"
@@ -102,11 +102,13 @@ def drive(t, work, checkout, target, sibling):
     t.click(".pa-action-save")
     t.expect(".pa-notice", f"Saved {SLUG}")
     saved = target.read_bytes()
+    assert b"\n" not in saved.replace(b"\r\n", b""), "One kind of line ending, also in the commands"
+    assert b"\r\n```\r\n\r\n<!-- panoptes:commands" in saved
+    saved = without_commands(saved)
     assert saved.startswith(FRONTMATTER) and saved.endswith(changed[len(FRONTMATTER):])
     block = saved[len(FRONTMATTER):-(len(changed) - len(FRONTMATTER))]
     opening, closing = b"\r\n```panoptes-workflow\r\n", b"\r\n```\r\n\r\n"
     assert block.startswith(opening) and block.endswith(closing) and block.count(b"```panoptes-workflow") == 1
-    assert b"\n" not in block.replace(b"\r\n", b"")
     expected = fixture()
     next(edge for edge in expected["edges"] if edge["id"] == "mixed")["to"] = "astra"
     assert json.loads(block[len(opening):-len(closing)]) == expected
@@ -136,7 +138,7 @@ def drive(t, work, checkout, target, sibling):
     assert t.rect(".pa-inspector")[1] >= t.rect(".pa-map")[1] + t.rect(".pa-map")[3], "Narrow layout stacks the inspector"
     t.view("settings")
     narrow = Path(t.ctl("shot review-routing-narrow")["png"])
-    assert target.read_bytes() == saved
+    assert without_commands(target.read_bytes()) == saved
     print("Tern: review routing shows each author condition and reviewer in Settings; pointer and keyboard open the link in Flow; narrow layout stacks it.")
     print("Tern P4: explicit conversion refused invalid JSON and self-review; preview showed only the new managed block; stale save was refused.")
     print("Tern P4: both review routes reopened; the original frontmatter, prose and other legacy skill were byte-identical.")
