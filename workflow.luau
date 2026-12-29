@@ -1,5 +1,7 @@
 local json = require("tern").json
 local roles = require("./roles")
+local harnesses = require("./harnesses")
+local commands = require("./commands")
 local guide = require("./guide")
 local workflow = {}
 
@@ -69,6 +71,7 @@ function workflow.preview_new_v2(graph, slug_raw, description_raw)
     local copy = workflow.upgrade(graph)
     if #copy.steps == 0 then json.array(copy.steps) end
     if #copy.edges == 0 then json.array(copy.edges) end
+    local section = commands.section(copy)
     local markdown = table.concat({
         "---", "name: " .. json.encode(slug), "description: " .. json.encode(description), "---", "",
         "## Invocation", "",
@@ -79,7 +82,7 @@ function workflow.preview_new_v2(graph, slug_raw, description_raw)
         "same model. Before that, do not investigate, edit or review anything yourself. You do only the",
         "steps without a `model`. Read «How to run it» below the definition before you start.", "",
         "```panoptes-workflow", json.encode(copy, true), "```", "",
-    }, "\n") .. "\n" .. guide
+    }, "\n") .. "\n" .. (if section then section .. "\n" else "") .. guide
     return markdown, nil, copy
 end
 
@@ -111,13 +114,13 @@ local function instructions(value)
         and utf8.len(value) ~= nil
 end
 
--- omp runs a model unless its harness says Claude Code, which only runs Claude models by their full name.
+-- omp runs a model unless its harness says otherwise. Claude Code only runs Claude models, by their full name.
 local function harness_error(model, title)
     if model.harness == nil then return nil end
-    if model.harness ~= "claude-code" then
-        return "The harness of " .. title .. " can only be claude-code. Leave it out for omp."
+    if harnesses.stored(model.harness) ~= model.harness then
+        return "The harness of " .. title .. " can only be pi or claude-code. Leave it out for omp."
     end
-    if not model.selector:match("^anthropic/claude%-[a-z0-9%-]+$") then
+    if model.harness == "claude-code" and not model.selector:match("^anthropic/claude%-[a-z0-9%-]+$") then
         return "Claude Code can't run " .. model.selector .. ". Pick another model for " .. title .. "."
     end
     return nil
@@ -391,11 +394,14 @@ local function models_of(step)
     return if backup then { step.model.selector, backup.selector } else { step.model.selector }
 end
 
--- One Claude model has a selector per provider and harness, so compare those by model name.
+-- One model has a selector per provider and harness, and often one more for each dated version. Compare plain names.
+local dates = { "%-20%d%d%-?%d%d%-?%d%d$", "%-%d%d%-20%d%d$", "%-%d%d%-%d%d$", "%-%d%d%d%d$" }
 local function identity(selector)
     local name = selector:match("([^/]+)$"):lower()
-    if name:sub(1, 7) ~= "claude-" then return selector end
-    return (name:gsub("%.", "-"):gsub("%-%d%d%d%d%d%d%d%d$", ""))
+    -- OpenRouter adds the way it serves a model, such as ":free". Elsewhere a tag can be another model.
+    if selector:sub(1, 11) == "openrouter/" then name = name:gsub(":.*$", "") end
+    for _, date in ipairs(dates) do name = name:gsub(date, "") end
+    return (name:gsub("%.", "-"))
 end
 
 local function self_review_witness(state, reviewer)
@@ -584,14 +590,41 @@ function workflow.validate(graph)
     return validate_bounds(graph, outgoing) or validate_paths(graph, steps, outgoing, round_index, count)
 end
 
+-- An edit gets one kind of line ending, so the lines it carries along must already have it.
+local function same_endings(lines, eol)
+    local plain = lines:gsub("\r\n", "\n")
+    local written = if eol == "\r\n" then plain:gsub("\n", "\r\n") else plain
+    return if written == lines then plain else nil
+end
+
+-- The new workflow and its commands as one edit, with the lines it replaces as the third result.
+-- Text between the two stays as it is.
 function workflow.preview_update(graph, block)
     if not block then return nil, "This file has no workflow block." end
     local err = workflow.validate(graph)
     if err then return nil, err end
     if #graph.edges == 0 then json.array(graph.edges) end
     local payload = json.encode(graph, true) .. "\n"
-    if block.text == "" then return "\n```panoptes-workflow\n" .. payload .. "```\n\n" end
-    return payload
+    local section = commands.section(graph)
+    if block.text == "" then
+        return "\n```panoptes-workflow\n" .. payload .. "```\n\n" .. (if section then section .. "\n" else ""), nil, block
+    end
+    if not block.commands then
+        -- A draft kept from before Panoptes wrote commands has no fence line to put them under.
+        if not section or not block.fence then return payload, nil, block end
+        return payload .. block.fence:gsub("\r?\n$", "") .. "\n\n" .. section, nil,
+            { offset = block.offset, eol = block.eol, text = block.text .. block.fence }
+    end
+    local between = same_endings(block.between, block.eol)
+    if not between then
+        return nil, "The text between the workflow block and its commands mixes two kinds of line endings. Save the file with one kind, then reopen it."
+    end
+    if block.commands_first then
+        return (if section then section .. between else between:gsub("^\n", "")) .. payload, nil,
+            { offset = block.offset - #block.between - #block.commands, eol = block.eol, text = block.commands .. block.between .. block.text }
+    end
+    return payload .. (if section then between .. section else between:gsub("\n\n$", "\n")), nil,
+        { offset = block.offset, eol = block.eol, text = block.text .. block.between .. block.commands }
 end
 
 function workflow.insertion(markdown)
@@ -637,9 +670,14 @@ function workflow.conversion_draft(input)
     return graph
 end
 
+local broken_commands = "The commands that Panoptes writes in this file are damaged. Delete them, from the line with "
+    .. "panoptes:commands to the one with /panoptes:commands. The next save writes them again."
+
 -- Track other fences too: an example inside a longer code fence is not a workflow.
 local function managed_block(markdown)
     local fence, block, offset, eol, frontmatter
+    -- Where the commands start and stop, as offsets like the block's.
+    local first, last
     local at = 1
     while at <= #markdown do
         local lf = markdown:find("\n", at, true)
@@ -663,7 +701,7 @@ local function managed_block(markdown)
             if fence then
                 if run and run:sub(1, 1) == fence:sub(1, 1) and #run >= #fence and info:match("^[ \t]*$") then
                     if offset then
-                        block = { text = markdown:sub(offset + 1, at - 1), offset = offset, eol = eol }
+                        block = { text = markdown:sub(offset + 1, at - 1), offset = offset, eol = eol, fence = markdown:sub(at, lf or -1) }
                         offset = nil
                     end
                     fence = nil
@@ -672,14 +710,27 @@ local function managed_block(markdown)
                 fence = run
                 if info:match("^[ \t]*(%S+)") == "panoptes-workflow" then
                     if block then return nil, "This file has more than one workflow block." end
+                    if first and not last then return nil, broken_commands end
                     offset, eol = lf or #markdown, ending
                 end
+            elseif #indent <= 3 and content:sub(1, #commands.first) == commands.first then
+                if first then return nil, broken_commands end
+                first = at - 1
+            elseif #indent <= 3 and content:sub(1, #commands.last) == commands.last then
+                if not first or last then return nil, broken_commands end
+                last = lf or #markdown
             end
         end
         if not lf then break end
         at = lf + 1
     end
     if offset then return nil, "A workflow block is not closed." end
+    if first and not (last and block) then return nil, broken_commands end
+    if first then
+        block.commands, block.commands_first = markdown:sub(first + 1, last), first < block.offset
+        block.between = if block.commands_first then markdown:sub(last + 1, block.offset)
+            else markdown:sub(block.offset + #block.text + 1, first)
+    end
     return block
 end
 

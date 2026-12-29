@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from p1 import SLUG as V1_SLUG
-from p1 import copy_shots, expected_bytes, sandbox, serve, shot_destination, until
+from p1 import copy_shots, expected_bytes, sandbox, serve, shot_destination, until, without_commands
 
 SLUG = "synthetic-review-policy"
 LOOP_SLUG = "synthetic-until-pass"
@@ -54,7 +54,8 @@ def document(graph):
 
 
 def on_disk(target):
-    data = target.read_bytes()
+    """The saved workflow. Apart from its commands, the rest of the file must be as it was."""
+    data = without_commands(target.read_bytes())
     assert data.startswith(PREFIX) and data.endswith(SUFFIX), data
     payload = data[len(PREFIX):-len(SUFFIX)]
     assert b"\n" not in payload.replace(b"\r\n", b""), "Unexpected newline normalization"

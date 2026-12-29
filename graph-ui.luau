@@ -1,5 +1,6 @@
 local el = tern.kit.el
 local roles = require("roles")
+local harnesses = require("harnesses")
 local controls = require("controls")
 local draw_svg = require("svg")
 
@@ -52,14 +53,14 @@ end
 -- A model on one line; omp is the default harness and goes without saying.
 local function model_line(model, name)
     return name .. (if model.effort and model.effort ~= "" then " · " .. model.effort else "")
-        .. (if model.harness == "claude-code" then " · Claude Code" else "")
+        .. (if model.harness then " · " .. harnesses.labels[model.harness] else "")
 end
 
 -- The same for a flowchart card, shortened so that most fit on one of its lines.
 local function card_line(model)
-    local claude = model.harness == "claude-code"
     local name = short_model(model.selector)
-    return (if claude then "Claude Code · " .. name:gsub("^claude%-", "") else name)
+    if model.harness == "claude-code" then name = name:gsub("^claude%-", "") end
+    return (if model.harness then harnesses.labels[model.harness] .. " · " else "") .. name
         .. (if model.effort ~= "" then " · " .. model.effort else "")
 end
 
@@ -1300,8 +1301,9 @@ local function intelligence(parent, model)
 end
 
 local function harness_pill(parent, model)
-    if not model or model.harness ~= "claude-code" then return end
-    el(parent, "harness", "span", { class = "pa-pill pa-harness", text = "Claude Code", title = "Claude Code runs this step" })
+    if not model or model.selector == "" then return end
+    local label = harnesses.labels[harnesses.of(model)]
+    el(parent, "harness", "span", { class = "pa-pill pa-harness", text = label, title = label .. " runs this step" })
 end
 
 -- Claude Code does not look in .agents/skills, so a step there can lose its skills without any error.
@@ -1321,10 +1323,13 @@ local function missing_skills(parent, step, claude_skills)
     })
 end
 
-local function model_options(parent, step, catalog, query, current, disabled)
+-- One provider in Pi alone can list hundreds of models.
+local shown_models = 50
+
+local function model_options(parent, step, items, query, current, disabled)
     local needle = string.lower(query:match("^%s*(.-)%s*$"))
     local grouped, order = {}, {}
-    for idx, item in ipairs(catalog.items) do
+    for idx, item in ipairs(items) do
         local hay = string.lower(item.provider .. " " .. item.name .. " " .. item.selector)
         if needle == "" or string.find(hay, needle, 1, true) then
             if not grouped[item.provider] then
@@ -1345,7 +1350,11 @@ local function model_options(parent, step, catalog, query, current, disabled)
         local head = el(sec, "head", "div", { class = "pa-model-group-head" })
         el(head, "name", "span", { class = "pa-source-heading", text = provider })
         el(head, "count", "span", { class = "pa-pill", text = tostring(#bucket) })
-        for _, entry in ipairs(bucket) do
+        for at, entry in ipairs(bucket) do
+            if at > shown_models then
+                el(sec, "more", "p", { class = "pa-muted pa-model-empty", text = tostring(#bucket - shown_models) .. " more. Type a name above to find them." })
+                break
+            end
             local item = entry.item
             local active = current.selector == item.selector and current.harness == item.harness
             local option = el(sec, "m" .. entry.idx, "button", {
@@ -1364,12 +1373,38 @@ local function model_options(parent, step, catalog, query, current, disabled)
     end
 end
 
+local harness_help = {
+    omp = "Runs as a subagent when omp starts the step, in a Tern tab otherwise.",
+    pi = "Runs as a subagent when Pi starts the step, in a Tern tab otherwise.",
+    ["claude-code"] = "Always runs in a Tern tab.",
+}
+local no_models = {
+    omp = "No logged-in models found. Run omp login, then refresh, or type a selector below.",
+    pi = "No logged-in models found. Install Pi, use /login in it, then refresh, or type a selector below.",
+    ["claude-code"] = "No models found. Install Claude Code, log in, then refresh, or type a selector below.",
+}
+
+-- First the harness, then one of its models.
 local function model_picker_panel(parent, step, o)
     local draft, disabled = o.draft, o.disabled
     local catalog, loading = o.models.catalog, o.models.loading
-    local known = catalog ~= nil and #catalog.items > 0
+    local harness = draft.model_harness or "omp"
+    local items = {}
+    for _, item in ipairs(if catalog then catalog.items else {}) do
+        if harnesses.of(item) == harness then items[#items + 1] = item end
+    end
+    local known = #items > 0
     local current = step.model or { selector = "", effort = "" }
     local box = el(parent, "model-picker", "div", { class = "pa-model-drawer", role = "region", ["aria-label"] = "Available models" })
+    local tabs = el(box, "harness", "div", { class = "pa-segmented pa-harness-tabs", role = "tablist", ["aria-label"] = "Harness" })
+    for _, id in ipairs(harnesses.order) do
+        el(tabs, id, "button", {
+            class = "pa-segment", role = "tab", text = harnesses.labels[id],
+            ["data-pa-harness-tab"] = id, ["aria-selected"] = tostring(id == harness),
+            disabled = if disabled then "" else nil, on = { click = dispatch("pick-harness", id) },
+        })
+    end
+    el(box, "help", "p", { class = "pa-kicker pa-harness-help", text = harness_help[harness] })
     local top = el(box, "top", "div", { class = "pa-model-picker-top" })
     local search = el(top, "search", "input", {
         id = "pa-model-search", class = "pa-filter", type = "text", value = draft.model_query, maxlength = "120",
@@ -1393,21 +1428,22 @@ local function model_picker_panel(parent, step, o)
         on = { click = dispatch("close-model-picker", "") },
     })
 
-    if catalog and catalog.note then el(box, "note", "p", { class = "pa-muted pa-model-empty", text = catalog.note }) end
+    local note = catalog and catalog.notes and catalog.notes[harness]
     if known then
-        model_options(box, step, catalog, draft.model_query, current, disabled)
+        model_options(box, step, items, draft.model_query, current, disabled)
     else
         el(box, "empty", "p", {
             class = "pa-muted pa-model-empty",
             text = if loading then "Loading models from logged-in services…"
-                elseif catalog and catalog.error then catalog.error
-                else "No logged-in models found. Run omp login, then refresh, or type a selector below.",
+                else note or (catalog and catalog.error) or no_models[harness],
         })
     end
     if known and not draft.model_custom then
         button(box, "custom", "Use custom selector…", "custom-model", nil, disabled)
     else
-        field(box, "selector", "Custom selector (runs in omp)", current.selector, "selector", 160, disabled, "provider/model")
+        field(box, "selector", "Custom selector (runs in " .. harnesses.labels[harness] .. ")",
+            if harnesses.of(current) == harness then current.selector else "", "selector", 160, disabled,
+            if harness == "claude-code" then "anthropic/claude-…" else "provider/model", harness)
     end
 end
 

@@ -34,7 +34,7 @@ set_model{step,selector,effort,harness?} | set_instructions{step,text} | set_ski
 set_grade{step,grade}: a builder's complexity
 add_edge{id,from,to,outcome,grade?,maxRounds?} | remove_edge{edge}
 set_edge{edge,from?,to?,outcome?,grade?,maxRounds?} | set_route{edge,to}
-harness: omp (default) or claude-code (anthropic/claude-* only).
+harness: omp (default), pi, claude-code (anthropic/claude-* only).
 Roles: step,builder,reviewer,orchestrator,coordinator,researcher,scout,auditor.
 Decisions go by complexity, never model: same-outcome links, each with its own grade easy, medium or hard (any clears it); a missing one uses the next up.
 Outcomes: always | pass+fail; maxRounds 1-16 (retries) needs exhausted, "unlimited" (fail links only: repeat until pass) has none; DAG without maxRounds; no self-review.]],

@@ -1,5 +1,6 @@
 local json = require("tern").json
 local roles = require("./roles")
+local harnesses = require("./harnesses")
 local workflow = require("./workflow")
 local proposal = {}
 
@@ -27,12 +28,7 @@ local function effort(value)
 end
 
 local function harness(value)
-    return value == nil or value == "omp" or value == "claude-code"
-end
-
--- omp is the default and is not stored.
-local function stored_harness(value)
-    return if value == "claude-code" then value else nil
+    return value == nil or harnesses.labels[value] ~= nil
 end
 
 local function instructions(value)
@@ -72,7 +68,7 @@ function proposal.snapshot(draft, selected)
             role = if roles.by_id(step.role) then step.role else nil,
             grade = if grades[step.grade] then step.grade else nil,
             model = if type(model) == "table" and selector(model.selector) and effort(model.effort)
-                then { selector = model.selector, effort = model.effort, harness = stored_harness(model.harness) } else nil,
+                then { selector = model.selector, effort = model.effort, harness = harnesses.stored(model.harness) } else nil,
         }
     end
     for i, edge in ipairs(graph.edges) do
@@ -143,7 +139,7 @@ end
 
 local function model_label(model)
     if not model then return "" end
-    return model.selector .. " · " .. model.effort .. (if model.harness then " · Claude Code" else "")
+    return model.selector .. " · " .. model.effort .. (if model.harness then " · " .. harnesses.labels[model.harness] else "")
 end
 
 local function edge_summary(edge)
@@ -203,7 +199,7 @@ function proposal.build(graph, patch)
                 if not selector(op.selector) or not effort(op.effort) or not harness(op.harness) then
                     return nil, nil, "Change " .. i .. " needs a valid model and effort."
                 end
-                step.model = { selector = op.selector, effort = op.effort, harness = stored_harness(op.harness) }
+                step.model = { selector = op.selector, effort = op.effort, harness = harnesses.stored(op.harness) }
             end
             if op.instructions ~= nil then
                 if not instructions(op.instructions) then
@@ -371,7 +367,7 @@ function proposal.build(graph, patch)
                     return nil, nil, "Change " .. i .. " needs a model and one effort."
                 end
                 local old = target.model
-                local model = { selector = op.selector, effort = op.effort, harness = stored_harness(op.harness) }
+                local model = { selector = op.selector, effort = op.effort, harness = harnesses.stored(op.harness) }
                 -- An effort change that does not mention the harness keeps it.
                 if op.harness == nil and old and old.selector == op.selector then model.harness = old.harness end
                 property, before, after = "model", model_label(old), model_label(model)

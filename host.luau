@@ -76,7 +76,7 @@ local function fetch_models(state, cx, force)
             state.models = {
                 loaded = true,
                 items = if result and type(result.models) == "table" then result.models else {},
-                note = result and result.note,
+                notes = result and result.notes,
             }
         end
         cx:render()
@@ -175,16 +175,15 @@ local function is_new_workflow(state)
     return state.edit.create
 end
 
-local function change(state, op, markdown)
+local function change(state, op, markdown, span)
     if is_new_workflow(state) then
         local request = selected(state, op, state.edit.slug:match("^%s*(.-)%s*$"))
         request.markdown = markdown
         return request
     end
-    local source = state.source
     local request = selected(state, op, state.edit.slug)
-    request.markdown, request.revision = markdown, source.revision
-    request.offset, request.old, request.eol = source.block.offset, source.block.text, source.block.eol
+    request.markdown, request.revision = markdown, state.source.revision
+    request.offset, request.old, request.eol = span.offset, span.text, span.eol
     return request
 end
 
@@ -192,8 +191,8 @@ local function serialize(state)
     if state.edit.create then
         return workflow.preview_new_v2(state.edit.graph, state.edit.slug, state.edit.description)
     end
-    local markdown, err = workflow.preview_update(state.edit.graph, state.source.block)
-    return markdown, err, state.edit.graph
+    local markdown, err, span = workflow.preview_update(state.edit.graph, state.source.block)
+    return markdown, err, state.edit.graph, nil, span
 end
 
 local function preview(state, cx)
@@ -207,25 +206,25 @@ local function preview(state, cx)
         state.edit.template = nil
         carly.clear(state)
     end
-    local markdown, err, graph, field = serialize(state)
+    local markdown, err, graph, field, span = serialize(state)
     state.error, state.edit.prompt = err, field
     if err then return end
     local op = if is_new_workflow(state) then "check" else "check-update"
-    run(state, cx, change(state, op, markdown), function(result)
+    run(state, cx, change(state, op, markdown, span), function(result)
         carly.clear(state)
         state.preview = { markdown = markdown, graph = graph, diff = result.diff }
     end)
 end
 
 local function save(state, cx)
-    local markdown, err = serialize(state)
+    local markdown, err, _, _, span = serialize(state)
     if err or markdown ~= state.preview.markdown then
         state.error = err or "The draft changed. Preview again before saving."
         state.preview = nil
         return
     end
     local op = if is_new_workflow(state) then "publish" else "update"
-    local request = change(state, op, markdown)
+    local request = change(state, op, markdown, span)
     serial += 1
     local key = tostring(cx.pane) .. "/" .. tostring(serial)
     state.busy, state.error = true, nil
@@ -338,7 +337,8 @@ tern.block.define("workflow", {
                 create = draft.create, template = draft.template,
                 templates = if draft.template then templates.choices else nil, description = draft.description, carly_brief = draft.carly_brief,
                 gen = draft.gen, id_input = draft.id_input, skill_input = draft.skill_input, prompt = draft.prompt,
-                model_picker = draft.model_picker, model_query = draft.model_query, model_custom = draft.model_custom,
+                model_picker = draft.model_picker, model_harness = draft.model_harness,
+                model_query = draft.model_query, model_custom = draft.model_custom,
             } else nil,
             preview = state.preview, carly = carly.model(state),
         }

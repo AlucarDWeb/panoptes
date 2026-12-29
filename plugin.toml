@@ -14,5 +14,5 @@ palette = false
 
 [ui.main]
 entry = "ui.luau"
-modules = ["controls.luau", "roles.luau", "svg.luau", "graph-ui.luau"]
+modules = ["controls.luau", "roles.luau", "harnesses.luau", "svg.luau", "graph-ui.luau"]
 styles = ["pane.css"]

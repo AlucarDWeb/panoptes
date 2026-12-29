@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from claude import stored
+from harness import stored
 from p1 import check_roles, copy_shots, sandbox, serve, shot_destination, until
 from p2 import select, set_model
 
