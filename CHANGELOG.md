@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1 — 2026-12-30
+
+### Added
+
+- **Shared validator and simulator semantics** — Unified routing, complexity escalation, retry limits, backup handling, and cross-provider model identity across static validation and simulation, with explicit incomplete-visit reporting and minimal BFS counterexamples.
+- **Interactive graph simulator** — New `Simulate` view on drafts, saved workflows, and read-only Git snapshots with step-by-step execution, back/reset, hypothetical complexity and backup branches, repetition pause, counterexample replay, and stale-draft invalidation.
+- **Global v3 policies** — Opt-in schema version `3` (v2 workflows stay untouched) adding `maxReviewRounds` with `reviewExhaustedTo`, typed terminal exits (`approved`, `open`, `blocked`), approval-after-last-write enforcement, optional `separateFamilies`, and Carly policy guards.
+- **Isolated parallel branch groups** — Parallel `groups` on v3 with isolated `output` and `writeScope` paths, serialized `exclusive` resources, shared review-round budgets, deterministic single-delivery explicit `join`, and incomplete-branch routing.
+- **Five new workflow templates** — Arena, Adversarial Review, Research Council, Continuous Improvement, and Audit templates on v3 with no preset commercial models.
+- **Experiment definition and bundle export** — New `Experiments` view to define controlled v1 experiments (blocking undeclared variable changes) and export separated local bundles (`manifest.json`, `candidate-package.json`, `reserved-checks.json`, `evaluator-key.json`, and optional anonymized `judge-package.json`).
+- **Read-only result import and local comparison** — Import external harness result JSON files (bounded 2 MiB, symlink-safe, read-only) to compare variants with coverage counts, median/IQR metrics, separated active vs wait time, reversed-order pairwise ties, follow-up window checks, and no automatic promotion.
+
 ## 0.1.0 — 2026-12-30
 
 Initial public release.
