@@ -10,6 +10,10 @@ local outcomes = { always = true, pass = true, fail = true, exhausted = true }
 local function valid_rounds(value)
     return value == "unlimited" or (type(value) == "number" and value >= 1 and value <= 16 and value % 1 == 0)
 end
+local function valid_review_limit(value)
+    return type(value) == "number" and value >= 1 and value <= 16 and value % 1 == 0
+end
+local exit_kinds = { approved = true, open = true, blocked = true }
 local conditions = { with = true, without = true } -- older files only; proposals use grades
 local grades = { easy = true, medium = true, hard = true }
 
@@ -70,6 +74,7 @@ function proposal.snapshot(draft, selected)
             model = if type(model) == "table" and selector(model.selector) and effort(model.effort)
                 then { selector = model.selector, effort = model.effort, harness = harnesses.stored(model.harness) } else nil,
         }
+        if graph.version == 3 and exit_kinds[step.exit] then steps[i].exit = step.exit end
     end
     for i, edge in ipairs(graph.edges) do
         local conditional = conditions[edge.when]
@@ -87,19 +92,30 @@ function proposal.snapshot(draft, selected)
     end
     if #steps == 0 then json.array(steps) end
     if #edges == 0 then json.array(edges) end
+    local view = {
+        entry = if graph_id(graph.entry) then graph.entry else nil,
+        separateAuthors = if type(graph.separateAuthors) == "boolean" then graph.separateAuthors else nil,
+        selected = if graph_id(selected) then selected else nil,
+        steps = steps,
+        edges = edges,
+    }
+    if graph.version == 3 then
+        view.version = 3
+        view.separateFamilies = if type(graph.separateFamilies) == "boolean" then graph.separateFamilies else nil
+        view.maxReviewRounds = if valid_review_limit(graph.maxReviewRounds) then graph.maxReviewRounds else nil
+        view.reviewExhaustedTo = if graph_id(graph.reviewExhaustedTo) then graph.reviewExhaustedTo else nil
+    end
     return {
         revision = draft.revision,
-        view = {
-            entry = if graph_id(graph.entry) then graph.entry else nil,
-            separateAuthors = if type(graph.separateAuthors) == "boolean" then graph.separateAuthors else nil,
-            selected = if graph_id(selected) then selected else nil,
-            steps = steps,
-            edges = edges,
-        },
+        view = view,
     }
 end
 
 local patch_fields = { version = true, operations = true }
+local protected_fields = {
+    autoMerge = true, separateAuthors = true, separateFamilies = true,
+    maxReviewRounds = true, reviewExhaustedTo = true, exit = true,
+}
 local operation_fields = {
     set_route = { kind = true, edge = true, to = true },
     set_model = { kind = true, step = true, selector = true, effort = true, harness = true },
@@ -171,8 +187,26 @@ function proposal.build(graph, patch)
     for _, step in ipairs(candidate.steps) do steps[step.id] = step end
     for _, edge in ipairs(candidate.edges) do edges[edge.id] = edge end
     local changes, seen, text_bytes = {}, {}, 0
+    local before = {
+        autoMerge = candidate.autoMerge,
+        separateAuthors = candidate.separateAuthors,
+        separateFamilies = candidate.separateFamilies,
+        maxReviewRounds = candidate.maxReviewRounds,
+    }
+    local exhausted_step = if candidate.reviewExhaustedTo then steps[candidate.reviewExhaustedTo] else nil
+    local protected_exits = {}
+    for _, step in ipairs(candidate.steps) do
+        if step.exit ~= nil then protected_exits[step] = step.exit end
+    end
 
     for i, op in ipairs(patch.operations) do
+        if type(op) == "table" then
+            for key in pairs(op) do
+                if protected_fields[key] then
+                    return nil, nil, "Change " .. i .. " cannot change a protected policy setting."
+                end
+            end
+        end
         local kind = if type(op) == "table" and type(op.kind) == "string" then op.kind else nil
         local fields = operation_fields[kind]
         if not fields or not object(op, fields) then
@@ -240,6 +274,9 @@ function proposal.build(graph, patch)
             if #candidate.steps <= 1 then
                 return nil, nil, "Change " .. i .. " cannot remove the last step."
             end
+            if candidate.reviewExhaustedTo == op.step then
+                return nil, nil, "Change " .. i .. " cannot remove the shared review limit exit."
+            end
             local old = steps[op.step]
             table.remove(candidate.steps, index_of(candidate.steps, op.step))
             steps[op.step] = nil
@@ -265,6 +302,7 @@ function proposal.build(graph, patch)
                 if edge.to == op.step then edge.to = op.id end
             end
             if candidate.entry == op.step then candidate.entry = op.id end
+            if candidate.reviewExhaustedTo == op.step then candidate.reviewExhaustedTo = op.id end
             changes[#changes + 1] = { label = op.step .. " · ID", before = op.step, after = op.id }
         elseif kind == "add_edge" then
             if #candidate.edges >= 96 then return nil, nil, "Change " .. i .. " exceeds the 96-link limit." end
@@ -420,6 +458,29 @@ function proposal.build(graph, patch)
         end
     end
     if #changes == 0 then return nil, nil, "The proposal changes nothing." end
+    if candidate.autoMerge ~= before.autoMerge or candidate.separateAuthors ~= before.separateAuthors
+        or candidate.separateFamilies ~= before.separateFamilies
+        or candidate.maxReviewRounds ~= before.maxReviewRounds then
+        return nil, changes, "The proposal cannot change protected policy settings."
+    end
+    if exhausted_step ~= nil then
+        local target = if candidate.reviewExhaustedTo then steps[candidate.reviewExhaustedTo] else nil
+        if target ~= exhausted_step then
+            return nil, changes, "The proposal cannot change protected policy settings."
+        end
+    end
+    for step, exit_kind in pairs(protected_exits) do
+        if steps[step.id] ~= step or step.exit ~= exit_kind then
+            return nil, changes, "The proposal cannot change protected policy settings."
+        end
+    end
+    for _, step in ipairs(candidate.steps) do
+        if step.exit == "approved" and protected_exits[step] ~= "approved" then
+            return nil, changes, "The proposal cannot change protected policy settings."
+        end
+    end
+    local err = workflow.validate(candidate)
+    if err then return nil, changes, err end
     return candidate, changes
 end
 

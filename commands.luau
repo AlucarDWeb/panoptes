@@ -122,6 +122,32 @@ local function code(text)
     return fence .. text .. fence
 end
 
+local function policy_section(graph)
+    local lines = { "", "**Policy.**", "" }
+    if graph.maxReviewRounds ~= nil then
+        lines[#lines + 1] = "- Shared review limit (`maxReviewRounds`): " .. tostring(graph.maxReviewRounds)
+            .. " review rounds across the whole run. A failed review after the limit goes directly to `"
+            .. tostring(graph.reviewExhaustedTo) .. "` (`reviewExhaustedTo`)."
+    else
+        lines[#lines + 1] = "- Shared review limit (`maxReviewRounds`): none."
+    end
+    if graph.separateFamilies then
+        lines[#lines + 1] = "- Family separation (`separateFamilies`): a reviewer from the same model family as any builder on the path is blocked."
+    else
+        lines[#lines + 1] = "- Family separation (`separateFamilies`): off."
+    end
+    lines[#lines + 1] = "- Structural exits (`exit`): `approved` allows merging only after a review pass following the last code change; `open` and `blocked` stay unapproved."
+    local exits = {}
+    for _, step in ipairs(graph.steps) do
+        if step.exit ~= nil then exits[#exits + 1] = "`" .. step.id .. "` (" .. step.exit .. ")" end
+    end
+    if #exits > 0 then lines[#lines + 1] = "  Exits: " .. table.concat(exits, ", ") .. "." end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Static checks do not replace verifying the actual HEAD commit before merging."
+    lines[#lines + 1] = ""
+    return table.concat(lines, "\n")
+end
+
 -- The whole part with its marks, or nil when no step has a model.
 function commands.section(graph)
     -- One model of each harness in use, as an example.
@@ -143,7 +169,8 @@ function commands.section(graph)
     return table.concat({
         intro, table.concat(rows), choice, if used["claude-code"] then claude_choice else "", always_tab,
         if used.omp then subagents.omp:format(used.omp) else "",
-        if used.pi then subagents.pi:format(used.pi) else "", tab, commands.last, "\n",
+        if used.pi then subagents.pi:format(used.pi) else "", tab,
+        if graph.version == 3 then policy_section(graph) else "", commands.last, "\n",
     })
 end
 

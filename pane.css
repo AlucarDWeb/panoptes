@@ -747,6 +747,9 @@
 :scope .pa-node-pill { flex: none; padding: 2px 6px; border-radius: 999px; font-size: 9px; font-weight: 700; }
 :scope .pa-node-pill-entry { background: var(--ok-tint); color: var(--ok-ink); }
 :scope .pa-node-pill-exit { background: var(--fill-2); color: var(--t3); }
+:scope .pa-node-pill-exit-approved { background: var(--ok-tint); color: var(--ok-ink); }
+:scope .pa-node-pill-exit-open { background: var(--warn-tint); color: var(--warn-ink); }
+:scope .pa-node-pill-exit-blocked { background: var(--bad-tint); color: var(--bad-ink); }
 :scope .pa-node-pill-orphan { background: var(--bad-tint); color: var(--bad-ink); }
 :scope .pa-node-pill-skills { margin-left: auto; background: var(--fill-2); color: var(--t2); }
 :scope .pa-node-title-box { flex: none; height: 31px; display: flex; flex-direction: column; justify-content: center; min-width: 0; }
@@ -1136,6 +1139,9 @@
 }
 :scope .pa-card p { margin: 0; }
 :scope .pa-setting-value { overflow-wrap: anywhere; }
+:scope .pa-v3-badge { background: var(--accent-tint); color: var(--accent-ink); }
+:scope .pa-v3-reminder { font-size: 11.5px; margin: 0 !important; }
+:scope .pa-review-limit .pa-field { gap: 5px; }
 :scope .pa-switch {
     box-sizing: border-box;
     flex: none;
@@ -1173,6 +1179,11 @@
 /* Simulator */
 :scope .pa-sim-panel { gap: 10px; }
 :scope .pa-sim-mode { background: var(--accent-tint); color: var(--accent-ink); }
+:scope .pa-sim-verdict { background: var(--fill-2); color: var(--t2); }
+:scope .pa-sim-verdict.pa-verdict-verified { background: var(--ok-tint); color: var(--ok-ink); }
+:scope .pa-sim-verdict.pa-verdict-violated { background: var(--bad-tint); color: var(--bad-ink); }
+:scope .pa-sim-verdict.pa-verdict-impossible { background: var(--warn-tint); color: var(--warn-ink); }
+:scope .pa-sim-verdict.pa-verdict-unverified { background: var(--warn-tint); color: var(--warn-ink); }
 :scope .pa-sim-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
 :scope .pa-sim-controls > .pa-field { flex: 1 1 140px; }
 :scope .pa-sim-controls > .pa-actions { margin-left: auto; }
@@ -1189,7 +1200,8 @@
 :scope .pa-sim-issue { background: var(--bad-tint); color: var(--bad-ink); box-shadow: inset 0 0 0 1px var(--bad-border); }
 :scope .pa-sim-issue p { margin: 0; white-space: pre-wrap; font-family: var(--mono); font-size: 11px; }
 :scope .pa-sim-stop { background: var(--fill-2); color: var(--t1); box-shadow: inset 0 0 0 1px var(--l2); font-weight: 600; }
-:scope .pa-sim-current, :scope .pa-sim-authors, :scope .pa-sim-rounds, :scope .pa-sim-transitions {
+:scope .pa-sim-current, :scope .pa-sim-authors, :scope .pa-sim-families, :scope .pa-sim-review-rounds,
+:scope .pa-sim-rounds, :scope .pa-sim-transitions {
     display: flex;
     flex-direction: column;
     gap: 5px;
@@ -1240,6 +1252,7 @@
 }
 :scope .pa-sim-badge-backup, :scope .pa-sim-badge-hypothetical { background: var(--warn-tint); color: var(--warn-ink); }
 :scope .pa-sim-badge-blocked, :scope .pa-sim-badge-repeat { background: var(--bad-tint); color: var(--bad-ink); }
+:scope .pa-sim-badge-shared-limit { background: var(--warn-tint); color: var(--warn-ink); }
 :scope .pa-sim-trace { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
 :scope .pa-sim-trace-item {
     display: flex;

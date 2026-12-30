@@ -8,6 +8,7 @@ local inspect = require("inspector")
 
 local button, field, dispatch, short_key = controls.button, controls.field, controls.send, controls.short_key
 local outcomes, short_model, model_line = labels.outcomes, labels.short_model, labels.model_line
+local exits = labels.exits
 local edge_rule, tries_label, step_name = labels.edge_rule, labels.tries_label, labels.step_name
 local find_model_entry, intelligence, harness_pill = inspect.find_model_entry, inspect.intelligence, inspect.harness_pill
 local model_picker_panel, model_combo = inspect.model_picker_panel, inspect.model_combo
@@ -147,6 +148,22 @@ local function template_strip(parent, graph, o)
     })
 end
 
+local function choice_control(parent, action, label, shown, rows, disabled)
+    local group = el(parent, action .. "-field", "div", { class = "pa-field" })
+    el(group, "label", "label", { ["for"] = "pa-" .. action, text = label })
+    el(group, action, "button", {
+        id = "pa-" .. action, class = "pa-button pa-choice", text = shown,
+        ["aria-label"] = label .. ": " .. shown, ["aria-haspopup"] = "menu",
+        disabled = if disabled then "" else nil,
+        on = {
+            click = function(ui, ev) ui.menu(ev.key, rows) end,
+            menu = function(ui, ev)
+                if ev.value ~= "" then ui.send(ev.key, action, ev.value) end
+            end,
+        },
+    })
+end
+
 local function policy_card(page, action, label, on, hint, o)
     local card = el(page, action .. "-card", "section", { class = "pa-card" })
     local head = el(card, "head", "div", { class = "pa-links-head" })
@@ -163,7 +180,7 @@ local function policy_card(page, action, label, on, hint, o)
     el(card, "hint", "p", { class = "pa-muted", text = hint })
 end
 
-local function settings_view(parent, graph, nodes, routes, o)
+local function settings_view(parent, graph, nodes, outgoing, routes, o)
     local page = el(parent, "settings", "div", { class = "pa-settings" })
     local details = el(page, "details", "section", { class = "pa-card" })
     el(details, "heading", "h3", { text = "Details" })
@@ -173,10 +190,73 @@ local function settings_view(parent, graph, nodes, routes, o)
         el(details, "title", "p", { class = "pa-setting-value", text = graph.title })
     end
 
+    if graph.version == 3 then
+        local version_card = el(page, "v3-card", "section", { class = "pa-card pa-v3-card" })
+        local vhead = el(version_card, "head", "div", { class = "pa-links-head" })
+        el(vhead, "heading", "h3", { text = "Version 3" })
+        el(vhead, "badge", "span", { class = "pa-pill pa-v3-badge", text = "Version 3" })
+        el(version_card, "hint", "p", { class = "pa-muted", text = "Global policy checks and structural exits." })
+        el(page, "v3-reminder", "p", {
+            class = "pa-muted pa-v3-reminder",
+            text = "Static checks do not replace verifying the actual HEAD commit before merging.",
+        })
+    elseif o.draft then
+        local upgrade = el(page, "v3-upgrade", "section", { class = "pa-card pa-v3-card" })
+        el(upgrade, "heading", "h3", { text = "Version 3 policies" })
+        el(upgrade, "hint", "p", {
+            class = "pa-muted",
+            text = "Version 3 adds family separation, a shared review limit across the whole run, and structural exits that block merging without a review pass.",
+        })
+        button(upgrade, "upgrade-v3", "Upgrade draft to v3", "upgrade-v3", nil, o.disabled)
+    end
+
     policy_card(page, "separation", "Self-review protection", graph.separateAuthors,
         "Block saving if any path lets a model review code it authored as a Builder.", o)
-    policy_card(page, "auto-merge", "Auto-merge pull requests", graph.autoMerge == true,
-        "Let the workflow merge a finished pull request without asking you. It merges only after the review and every check pass on the latest commit; otherwise the pull request stays open.", o)
+    local auto_hint = if graph.version == 3
+        then "Let the workflow merge a finished pull request without asking you. It merges only after the review and every check pass on the latest commit; otherwise the pull request stays open. Version 3 also needs an Approved exit step."
+        else "Let the workflow merge a finished pull request without asking you. It merges only after the review and every check pass on the latest commit; otherwise the pull request stays open."
+    policy_card(page, "auto-merge", "Auto-merge pull requests", graph.autoMerge == true, auto_hint, o)
+    if graph.version == 3 then
+        policy_card(page, "toggle-separate-families", "Family separation", graph.separateFamilies == true,
+            "Block saving if any path lets a reviewer share a model family with a builder.", o)
+        local limit = el(page, "review-limit", "section", { class = "pa-card pa-review-limit" })
+        el(limit, "heading", "h3", { text = "Shared review limit" })
+        if o.draft then
+            field(limit, "max-review-rounds", "Review rounds (1–16)", tostring(graph.maxReviewRounds or ""),
+                "max-review-rounds", 2, o.disabled, "No limit", o.draft.gen)
+            local rows = { { id = "none", label = "Not set" } }
+            local shown = "Not set"
+            for _, step in ipairs(graph.steps) do
+                local terminal = #(outgoing[step.id] or {}) == 0
+                if step.kind == "task" and terminal and (step.exit == "open" or step.exit == "blocked") then
+                    local label = step_name(step) .. " · " .. exits[step.exit]
+                    rows[#rows + 1] = { id = step.id, label = label }
+                    if graph.reviewExhaustedTo == step.id then shown = label end
+                end
+            end
+            if graph.reviewExhaustedTo ~= nil and shown == "Not set" then
+                local target = nodes[graph.reviewExhaustedTo]
+                shown = if target then step_name(target) .. " (invalid exit)" else tostring(graph.reviewExhaustedTo)
+            end
+            choice_control(limit, "review-exhausted-to", "When review limit is reached", shown, rows, o.disabled)
+            el(limit, "hint", "p", {
+                class = "pa-muted",
+                text = "Counts every review round across the whole run. Mark an end task step as Open or Blocked in Flow to choose it here.",
+            })
+        else
+            el(limit, "value", "p", {
+                class = "pa-setting-value",
+                text = if graph.maxReviewRounds
+                    then tostring(graph.maxReviewRounds) .. (if graph.maxReviewRounds == 1 then " review round" else " review rounds") .. " shared across the run"
+                    else "No limit",
+            })
+            local target = graph.reviewExhaustedTo and nodes[graph.reviewExhaustedTo]
+            el(limit, "target", "p", {
+                class = "pa-muted",
+                text = "When review limit is reached: " .. (if target then step_name(target) else "Not set"),
+            })
+        end
+    end
 
     local routing = el(page, "review-routing", "section", { class = "pa-card pa-review-routing" })
     local routing_head = el(routing, "head", "div", { class = "pa-links-head" })
@@ -234,8 +314,9 @@ local function sim_overlay(sim)
                 if edge_id then overlay.visited_edges[edge_id] = true end
             end
         end
-        if current_step and current_state
-            and (current_state.stop_reason == "self_review" or current_state.stop_reason == "missing_grade") then
+        if current_step and current_state and table.find({
+            "self_review", "same_family", "missing_grade", "unapproved_exit", "review_limit", "unverified_family",
+        }, current_state.stop_reason) then
             overlay.conflict_step = current_step.id
         end
     end
@@ -305,7 +386,7 @@ function graph_ui.studio(parent, graph, o)
     if o.view == "models" then
         models_view(parent, graph, o)
     elseif o.view == "settings" then
-        settings_view(parent, graph, nodes, routes, o)
+        settings_view(parent, graph, nodes, outgoing, routes, o)
     elseif o.view == "simulate" then
         sim_view(parent, graph, nodes, outgoing, o)
     else

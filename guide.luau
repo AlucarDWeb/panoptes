@@ -30,6 +30,8 @@ when the step has them, otherwise `always`. A step without links ends the workfl
 - `maxRounds` on a `fail` link is how many times you may take it in the whole run. With 2, the
   first two failures go back; the third takes the `exhausted` link. `unlimited` goes back until
   the step passes.
+- With `maxReviewRounds`, every review step in the run shares one limit. Once it is reached, a
+  failed review goes straight to `reviewExhaustedTo`: no extra builder or reviewer runs.
 - Links with a `grade` go by the complexity of the work: `easy`, `medium` or `hard`. If there is
   no link for it, take the next one up. Once set by a graded link or a builder, the complexity
   never goes down, and a builder with a `grade` raises it to at least that one.
@@ -43,6 +45,8 @@ when the step has them, otherwise `always`. A step without links ends the workfl
 - With `separateAuthors`, a model never reviews code that it wrote, not even as a backup: a
   builder's backup counts as an author, and a reviewer's backup counts as a reviewer. It is the
   same model in every harness and from every provider.
+- With `separateFamilies`, a reviewer from the same model family (for example two Claude models)
+  as any builder on the path is blocked.
 - `skills` are instructions to read, in `.agents/skills/<name>/SKILL.md`, before the step.
 
 **Starting an agent.** «Commands», above, says how to start each step that has a `model`, how to wait
@@ -52,8 +56,13 @@ for it and how to continue it. Panoptes writes that part from the steps at every
 it is the same round. If there is no backup, or for any other reason, stop and tell the user.
 Never choose another model yourself.
 
+**Exits.** An end step may be marked `exit: approved`, `exit: open` or `exit: blocked`. Only an
+`approved` exit allows merging, and only after a review passed following the last code change;
+`open` and `blocked` exits never allow merging.
+
 **Merging.** Merge a pull request only with `autoMerge: true`, after the review and every check
-passed on its latest commit. Otherwise never merge.
+passed on its latest commit. Static checks never replace verifying the actual HEAD commit before
+merging. Otherwise never merge.
 
 At the end, report the result, the steps and models that ran, the retries used and what is
 still open.

@@ -5,6 +5,7 @@ local controls = require("controls")
 local labels = require("labels")
 
 local outcomes, grades, short_model, model_line = labels.outcomes, labels.grades, labels.short_model, labels.model_line
+local exit_kinds = labels.exit_kinds
 local edge_rule, tries_label, step_name = labels.edge_rule, labels.tries_label, labels.step_name
 
 local function options(names, ids)
@@ -17,6 +18,7 @@ local repeats = { limited = "Up to a limit", unlimited = "Until it passes" }
 local repeat_rows = options(repeats, { "limited", "unlimited" })
 local outcome_rows = options(outcomes, { "always", "pass", "fail", "exhausted" })
 local grade_rows = options(grades, { "any", "easy", "medium", "hard" })
+local exit_rows = options(exit_kinds, { "none", "approved", "open", "blocked" })
 local builder_grades = { any = "Not set", easy = "Easy", medium = "Medium", hard = "Hard" }
 local builder_grade_rows = options(builder_grades, { "any", "easy", "medium", "hard" })
 
@@ -441,6 +443,13 @@ local function inspect_step(parent, step, graph, outgoing, nodes, o)
             class = "pa-kicker", text = "Work done here counts as at least this complex in later decisions.",
         })
     end
+    if graph.version == 3 and step.kind == "task" and #(outgoing[step.id] or {}) == 0 then
+        choice(parent, "step-exit", "Exit kind", exit_kinds[step.exit or "none"], exit_rows, disabled)
+        el(parent, "exit-help", "p", {
+            class = "pa-kicker",
+            text = "Approved allows merging only after a review pass on the latest change. Open and Blocked never allow merging.",
+        })
+    end
 
     local model = el(parent, "model-section", "div", { class = "pa-model-section" })
     el(model, "label", "label", { text = "Model & effort", ["for"] = "pa-model" })
@@ -533,6 +542,11 @@ local function inspect_step_readonly(parent, step, graph, outgoing, nodes, o)
         local grade_sec = el(parent, "grade-sec", "div", { class = "pa-readonly-group" })
         el(grade_sec, "label", "span", { class = "pa-kicker", text = "Complexity" })
         el(grade_sec, "val", "span", { text = grades[step.grade] })
+    end
+    if graph.version == 3 and step.kind == "task" and #(outgoing[step.id] or {}) == 0 then
+        local exit_sec = el(parent, "exit-sec", "div", { class = "pa-readonly-group" })
+        el(exit_sec, "label", "span", { class = "pa-kicker", text = "Exit kind" })
+        el(exit_sec, "val", "span", { id = "pa-step-exit", text = exit_kinds[step.exit or "none"] })
     end
 
     local model_sec = el(parent, "model-sec", "div", { class = "pa-readonly-group" })
@@ -671,7 +685,12 @@ local function sim_reason_text(frame)
         local effective_when = if rule.matched ~= false then rule.when elseif rule.when == "with" then "without" else "with"
         parts[#parts + 1] = "Rule: " .. (if effective_when == "with" then "with " else "without ") .. tostring(rule.author)
     end
-    if reason.rounds and reason.rounds.exhausted then
+    if reason.exhausted_scope == "global" or (reason.rounds and reason.rounds.exhausted_scope == "global") then
+        local limit = reason.rounds and reason.rounds.limit
+        parts[#parts + 1] = "Shared review limit exhausted"
+            .. (if limit then " after " .. tostring(limit) .. (if limit == 1 then " review" else " reviews") else "")
+        if reason.exhausted_on then parts[#parts + 1] = "limit " .. tostring(reason.exhausted_on) end
+    elseif reason.rounds and reason.rounds.exhausted then
         local rounds = reason.rounds
         local count = rounds.used or rounds.limit or 0
         parts[#parts + 1] = "Exhausted after " .. tostring(count) .. (if count == 1 then " round" else " rounds")
@@ -684,8 +703,14 @@ local function sim_reason_text(frame)
     if transition.hypothetical or reason.hypothetical then parts[#parts + 1] = "Hypothetical" end
     if state and state.repeated then parts[#parts + 1] = "Repeats state" end
     if reason.blocked and reason.error then parts[#parts + 1] = reason.error end
+    if state and state.stop_reason == "same_family" then parts[#parts + 1] = "Same model family"
+    elseif state and state.stop_reason == "unapproved_exit" then parts[#parts + 1] = "Unapproved exit"
+    elseif state and state.stop_reason == "review_limit" then parts[#parts + 1] = "Shared review limit reached"
+    elseif state and state.stop_reason == "unverified_family" then parts[#parts + 1] = "Model family unknown" end
     return table.concat(parts, " · ")
 end
+
+local verdict_labels = { verified = "Verified", violated = "Violated", impossible = "Impossible", unverified = "Unverified" }
 
 local function sim_panel(parent, graph, nodes, o)
     local sim = if type(o.sim) == "table" then o.sim else {}
@@ -709,6 +734,12 @@ local function sim_panel(parent, graph, nodes, o)
         mode = "Ready"
     end
     el(meta, "mode", "span", { class = "pa-pill pa-sim-mode", text = mode })
+    if analysis and analysis.verdict then
+        el(meta, "verdict", "span", {
+            class = "pa-pill pa-sim-verdict pa-verdict-" .. analysis.verdict,
+            text = verdict_labels[analysis.verdict] or tostring(analysis.verdict),
+        })
+    end
 
     local controls = el(panel, "controls", "div", { class = "pa-sim-controls" })
     choice(controls, "sim-grade", "Complexity", grades[sim.start_grade or "any"], grade_rows, o.disabled)
@@ -750,6 +781,14 @@ local function sim_panel(parent, graph, nodes, o)
             end
             if witness.kind == "missing_grade" then
                 el(list, "missing", "li", { text = "Missing " .. (grades[witness.grade] or tostring(witness.grade)) .. " complexity" })
+            elseif witness.kind == "same_family" then
+                el(list, "family", "li", {
+                    text = "Same model family: " .. tostring(witness.reviewer) .. " (" .. tostring(witness.family) .. ")",
+                })
+            elseif witness.kind == "unapproved_exit" then
+                el(list, "exit", "li", { text = "Unapproved exit" })
+            elseif witness.kind == "review_limit" then
+                el(list, "limit", "li", { text = "Shared review limit: " .. tostring(witness.limit) .. " rounds" })
             end
             el(panel, "witness-replay", "button", {
                 class = "pa-button pa-action-sim-witness",
@@ -786,6 +825,8 @@ local function sim_panel(parent, graph, nodes, o)
         local facts = el(current, "facts", "div", { class = "pa-sim-facts" })
         el(facts, "grade-label", "span", { class = "pa-kicker", text = "Complexity" })
         el(facts, "grade", "span", { text = if state.grade then (grades[state.grade] or state.grade) else "Not set" })
+        el(facts, "approval-label", "span", { class = "pa-kicker", text = "Approval" })
+        el(facts, "approval", "span", { text = if state.approved then "Approved" else "Not approved" })
 
         el(panel, "rule", "p", { class = "pa-sim-rule", text = sim_reason_text(frame) })
 
@@ -797,6 +838,14 @@ local function sim_panel(parent, graph, nodes, o)
                 stop_text = "Stopped: self-review by " .. tostring(state.conflict or "a model")
             elseif state.stop_reason == "missing_grade" then
                 stop_text = "Stopped: " .. tostring(state.error or "missing complexity")
+            elseif state.stop_reason == "same_family" then
+                stop_text = "Stopped: same model family by " .. tostring(state.conflict or "a model")
+            elseif state.stop_reason == "unapproved_exit" then
+                stop_text = "Stopped: unapproved exit at " .. step_name(step)
+            elseif state.stop_reason == "review_limit" then
+                stop_text = "Stopped: shared review limit reached"
+            elseif state.stop_reason == "unverified_family" then
+                stop_text = "Stopped: " .. tostring(state.error or "model family cannot be determined")
             elseif state.stop_reason == "repeated_state" then
                 stop_text = "Paused: state repeated (no automatic loop)"
             else
@@ -813,6 +862,24 @@ local function sim_panel(parent, graph, nodes, o)
         el(author_box, "list", "span", {
             text = if #author_ids == 0 then "None yet" else table.concat(author_ids, ", "),
         })
+        if graph.separateFamilies then
+            local family_box = el(panel, "families", "div", { class = "pa-sim-families" })
+            el(family_box, "label", "span", { class = "pa-kicker", text = "Author families" })
+            local families = {}
+            for family in pairs(state.author_families or {}) do families[#families + 1] = family end
+            table.sort(families)
+            el(family_box, "list", "span", {
+                text = if #families == 0 then "None yet" else table.concat(families, ", "),
+            })
+        end
+        if state.review_rounds then
+            local review_box = el(panel, "review-rounds", "div", { class = "pa-sim-review-rounds" })
+            el(review_box, "label", "span", { class = "pa-kicker", text = "Shared review rounds" })
+            local rr = state.review_rounds
+            el(review_box, "value", "span", {
+                text = tostring(rr.used) .. "/" .. tostring(rr.limit) .. " · " .. tostring(rr.remaining) .. " left",
+            })
+        end
 
         local rounds_box = el(panel, "rounds", "div", { class = "pa-sim-rounds" })
         el(rounds_box, "label", "span", { class = "pa-kicker", text = "Retries remaining" })
@@ -882,13 +949,17 @@ local function sim_panel(parent, graph, nodes, o)
                     retry_text = "Until it passes"
                 elseif type(rounds.limit) == "number" then
                     if rounds.exhausted then
-                        retry_text = "Exhausts → Out of tries"
+                        retry_text = if rounds.exhausted_scope == "global"
+                            then "Shared review limit → Out of tries" else "Exhausts → Out of tries"
                     elseif type(rounds.remaining) == "number" then
                         retry_text = tostring(rounds.remaining) .. "/" .. tostring(rounds.limit) .. " left"
                     end
                 end
             end
             if retry_text then el(row_meta, "retries", "span", { class = "pa-kicker", text = retry_text }) end
+            if reason.exhausted_scope == "global" or (rounds and rounds.exhausted_scope == "global") then
+                el(row_meta, "shared-limit", "span", { class = "pa-sim-badge pa-sim-badge-shared-limit", text = "Shared review limit" })
+            end
             if transition.hypothetical or reason.hypothetical then
                 el(row_meta, "hyp", "span", { class = "pa-sim-badge pa-sim-badge-hypothetical", text = "Hypothetical" })
             end

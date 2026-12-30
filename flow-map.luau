@@ -2,7 +2,9 @@ local el = tern.kit.el
 local roles = require("roles")
 local controls = require("controls")
 local draw_svg = require("svg")
-local outcomes = require("labels").outcomes
+local labels = require("labels")
+local outcomes = labels.outcomes
+local exits = labels.exits
 local flow_layout = require("flow-layout")
 
 local button, dispatch, short_key = controls.button, controls.send, controls.short_key
@@ -188,8 +190,14 @@ local function node(slot, step, lines, graph, selected, selectable, disabled, ha
     el(head, "role", "span", { class = "pa-node-role", text = preset.label })
     if graph.entry == step.id then
         el(head, "entry", "span", { class = "pa-node-pill pa-node-pill-entry", text = "Start" })
-    elseif not has_outgoing then
-        el(head, "exit", "span", { class = "pa-node-pill pa-node-pill-exit", text = "End" })
+    end
+    if not has_outgoing then
+        local exit = step.exit
+        if exit ~= nil and exits[exit] then
+            el(head, "exit", "span", { class = "pa-node-pill pa-node-pill-exit pa-node-pill-exit-" .. exit, text = exits[exit] })
+        elseif graph.entry ~= step.id then
+            el(head, "exit", "span", { class = "pa-node-pill pa-node-pill-exit", text = "End" })
+        end
     end
     if not reachable then
         el(head, "orphan", "span", { class = "pa-node-pill pa-node-pill-orphan", text = "Not reachable" })
@@ -294,8 +302,10 @@ local function map(parent, graph, nodes, outgoing, layout, selected, action, dis
                 class = "pa-flow-slot pa-r" .. slot_box.row .. " " .. slot_box.col_class,
                 motion = { flip = 240 },
             })
+            local reachable = layout.reachable[step.id] == true
+                or (graph.maxReviewRounds ~= nil and graph.reviewExhaustedTo == step.id)
             node(slot, step, slot_box.lines, graph, selected, selectable, disabled, #outgoing[step.id] > 0,
-                layout.reachable[step.id] == true, action, sim)
+                reachable, action, sim)
         end
     end
 end
