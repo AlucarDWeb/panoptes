@@ -396,12 +396,115 @@ end
 
 -- One model has a selector per provider and harness, and often one more for each dated version. Compare plain names.
 local dates = { "%-20%d%d%-?%d%d%-?%d%d$", "%-%d%d%-20%d%d$", "%-%d%d%-%d%d$", "%-%d%d%d%d$" }
-local function identity(selector)
+function workflow.model_identity(selector)
     local name = selector:match("([^/]+)$"):lower()
     -- OpenRouter adds the way it serves a model, such as ":free". Elsewhere a tag can be another model.
     if selector:sub(1, 11) == "openrouter/" then name = name:gsub(":.*$", "") end
     for _, date in ipairs(dates) do name = name:gsub(date, "") end
     return (name:gsub("%.", "-"))
+end
+
+local model_identity = workflow.model_identity
+
+table.freeze(grades)
+workflow.grades = grades
+
+-- Raise the slice's complexity, never lower it.
+function workflow.raise_grade(current, step_grade)
+    if not step_grade then return current end
+    if not current then return step_grade end
+    return if table.find(grades, step_grade) > table.find(grades, current) then step_grade else current
+end
+
+local raise_grade = workflow.raise_grade
+
+-- Pick the lowest edge grade at or above level. Never picks a lower one.
+function workflow.match_grade(route, level, step)
+    local level_at = if type(level) == "number" then level else table.find(grades, level)
+    if type(level_at) ~= "number" or level_at ~= level_at or not grades[level_at] then
+        return nil, "Choose a complexity: easy, medium or hard."
+    end
+    local best, best_at
+    for _, edge in ipairs(route) do
+        local at = table.find(grades, edge.grade)
+        if at and at >= level_at and (not best or at < best_at) then best, best_at = edge, at end
+    end
+    if not best then
+        return nil, if step then "From " .. step.title .. ", add a link for " .. grades[level_at] .. " complexity." else nil
+    end
+    return best
+end
+
+local match_grade = workflow.match_grade
+
+-- Pure round accounting shared by validation and simulation.
+local function round_step(used, edge, group)
+    local max = edge.maxRounds
+    if max == "unlimited" then
+        return { edge = edge, used = used, limit = "unlimited", remaining = nil, unlimited = true, exhausted = false, changed = false }
+    end
+    if type(max) == "number" then
+        if used == max then
+            return {
+                edge = group.exhausted[1], exhausted_on = edge, used = used, limit = max, remaining = 0,
+                unlimited = false, exhausted = true, changed = false,
+            }
+        end
+        local next_used = used + 1
+        return {
+            edge = edge, used = next_used, limit = max, remaining = max - next_used,
+            unlimited = false, exhausted = false, changed = true, round_edge = edge,
+        }
+    end
+    return { edge = edge, used = used, limit = nil, remaining = nil, unlimited = false, exhausted = false, changed = false }
+end
+
+-- Pure transition resolution for one outgoing route.
+-- Returns ordered moves; a blocked move carries the exact missing-grade error.
+local function route_moves(route, group, step, grade, includes, round_used, outcome)
+    local moves = {}
+    local function add(edge, matched_grade, effective_grade, hypothesis_grade, legacy_rule)
+        local used = round_used(edge)
+        local round = round_step(used, edge, group)
+        moves[#moves + 1] = {
+            outcome = outcome,
+            edge = round.edge,
+            round = round,
+            matched_grade = matched_grade,
+            effective_grade = effective_grade,
+            route_grade = if effective_grade ~= nil then effective_grade else grade,
+            hypothesis_grade = hypothesis_grade,
+            legacy_rule = legacy_rule,
+        }
+    end
+    local first, second = route[1], route[2]
+    if not second then
+        add(first)
+        return moves
+    end
+    if first.grade then
+        -- A complexity without its own link follows the next one up, never one below.
+        local levels = if grade then { grade } else grades
+        for _, level in ipairs(levels) do
+            local best, err = match_grade(route, level, step)
+            if best then
+                add(best, best.grade, level, if grade == nil then level else nil)
+            else
+                moves[#moves + 1] = {
+                    outcome = outcome,
+                    blocked = true,
+                    grade = level,
+                    error = err,
+                    hypothesis_grade = if grade == nil then level else nil,
+                }
+            end
+        end
+        return moves
+    end
+    local has = includes(first.author)
+    local matched = if first.when == "with" then has else not has
+    add(if matched then first else second, nil, nil, nil, { when = first.when, author = first.author, matched = matched })
+    return moves
 end
 
 local function self_review_witness(state, reviewer)
@@ -436,33 +539,109 @@ local function self_review_witness(state, reviewer)
     return "Self-review: " .. reviewer .. " also wrote this code on this path.\n" .. table.concat(path, "\n")
 end
 
-local function validate_paths(graph, steps, outgoing, round_index, count)
-    local observed, masks, author_count = {}, {}, 0
+local function witness_steps(state)
+    local reversed, rows = {}, {}
+    while state do
+        reversed[#reversed + 1] = state
+        state = state.parent
+    end
+    for i = #reversed, 1, -1 do
+        local row = reversed[i]
+        local step = row.step
+        local chosen = row.edge
+        local base = row.exhausted_on or chosen
+        rows[#rows + 1] = {
+            step_id = step.id,
+            title = step.title,
+            kind = step.kind,
+            edge_id = chosen and chosen.id or nil,
+            outcome = chosen and chosen.outcome or nil,
+            grade = row.grade,
+            matched_grade = row.matched_grade,
+            effective_grade = row.effective_grade,
+            exhausted_on = row.exhausted_on and row.exhausted_on.id or nil,
+            max_rounds = base and base.maxRounds or nil,
+            when = base and base.when or nil,
+            author = base and base.author or nil,
+        }
+    end
+    return rows
+end
+
+-- A 64-bit author set in two 32-bit halves: 32 steps may each contribute two models.
+-- Only models that can be observed by a review or a legacy model rule need a bit.
+local function author_masks(graph)
+    local observed = {}
     for _, edge in ipairs(graph.edges) do
-        if edge.author then observed[identity(edge.author)] = true end
+        if edge.author then observed[model_identity(edge.author)] = true end
     end
     if graph.separateAuthors then
         for _, step in ipairs(graph.steps) do
-            if step.kind == "review" then
-                for _, model in ipairs(models_of(step)) do observed[identity(model)] = true end
-            end
+            if step.kind ~= "review" then continue end
+            for _, model in ipairs(models_of(step)) do observed[model_identity(model)] = true end
         end
     end
+    local masks, count = {}, 0
     for _, step in ipairs(graph.steps) do
         if step.kind ~= "author" then continue end
         for _, selector in ipairs(models_of(step)) do
-            local model = identity(selector)
+            local model = model_identity(selector)
             if observed[model] and not masks[model] then
-                masks[model] = bit32.lshift(1, author_count)
-                author_count += 1
+                masks[model] = { hi = count >= 32, bit = bit32.lshift(1, count % 32) }
+                count += 1
             end
         end
     end
+    return masks
+end
+
+local function includes_model(authors_lo, authors_hi, masks, selector)
+    local mask = masks[model_identity(selector)]
+    if not mask then return false end
+    return bit32.band(if mask.hi then authors_hi else authors_lo, mask.bit) ~= 0
+end
+
+function workflow.analyze(graph, options)
+    local state_limit = policy_state_limit
+    local function result(status, err, extra)
+        return {
+            ok = status == "valid",
+            complete = status ~= "incomplete",
+            status = status,
+            error = err,
+            states_visited = extra and extra.states_visited or 0,
+            state_limit = state_limit,
+            reached = extra and extra.reached or {},
+            witness = extra and extra.witness or nil,
+        }
+    end
+    if type(options) == "table" and options.state_limit ~= nil then
+        local limit = options.state_limit
+        if type(limit) ~= "number" or limit ~= limit or limit == math.huge or limit < 0 or limit % 1 ~= 0 then
+            return result("invalid", "State limit must be a whole number zero or greater.")
+        end
+        state_limit = limit
+    end
+    if type(graph) ~= "table" or graph.version ~= 2 then return result("invalid", "Only version 2 workflows can be edited.") end
+    local err, steps = validate_v2_shape(graph)
+    if err then return result("invalid", err) end
+    if graph.autoMerge then
+        local reviewed = false
+        for _, step in ipairs(graph.steps) do reviewed = reviewed or step.kind == "review" end
+        if not graph.separateAuthors then return result("invalid", "Auto-merge needs Self-review protection. Turn it on in Settings.") end
+        if not reviewed then return result("invalid", "Auto-merge needs at least one Reviewer step.") end
+    end
+    local outgoing, route_err, round_index, count = group_routes(graph)
+    if route_err then return result("invalid", route_err) end
+    local bounds_err = validate_bounds(graph, outgoing)
+    if bounds_err then return result("invalid", bounds_err) end
+
+    local masks = author_masks(graph)
     local possible_conflict = false
     if graph.separateAuthors then
         for _, step in ipairs(graph.steps) do
             if step.kind ~= "review" then continue end
-            for _, model in ipairs(models_of(step)) do possible_conflict = possible_conflict or masks[identity(model)] ~= nil end
+            for _, model in ipairs(models_of(step)) do possible_conflict = possible_conflict or masks[model_identity(model)] ~= nil end
         end
     end
 
@@ -479,31 +658,32 @@ local function validate_paths(graph, steps, outgoing, round_index, count)
         end
     end
 
-    local function includes(authors, model)
-        local mask = masks[identity(model)]
-        return mask ~= nil and bit32.band(authors, mask) ~= 0
-    end
-
-    -- Each state carries only the exact author set and one byte per bounded edge.
-    -- Breadth-first traversal gives a shortest counterexample without copying the path.
+    local limit_error = "Too many paths to check. Simplify the links or limits."
     local queue, seen, reached, reached_count = {}, {}, {}, 0
-    -- grade 0 means nobody has rated the slice yet, so a decision can go either way.
-    local function enqueue(step, authors, grade, rounds, parent, edge, exhausted_on)
-        if step.grade then grade = math.max(grade, table.find(grades, step.grade)) end
+    local function enqueue(step, authors_lo, authors_hi, grade, rounds, parent, edge, exhausted_on, matched_grade, effective_grade)
+        grade = raise_grade(grade, step.grade)
         if step.kind == "author" then
-            for _, model in ipairs(models_of(step)) do authors = bit32.bor(authors, masks[identity(model)] or 0) end
+            for _, model in ipairs(models_of(step)) do
+                local mask = masks[model_identity(model)]
+                if mask then
+                    if mask.hi then authors_hi = bit32.bor(authors_hi, mask.bit)
+                    else authors_lo = bit32.bor(authors_lo, mask.bit) end
+                end
+            end
         end
-        local key = step.id .. ":" .. tostring(authors) .. ":" .. grade .. ":" .. rounds
-        if seen[key] then return end
-        if #queue >= policy_state_limit then
-            return "Too many paths to check. Simplify the links or limits."
-        end
+        local key = step.id .. ":" .. tostring(authors_lo) .. ":" .. tostring(authors_hi) .. ":" .. (grade or "") .. ":" .. rounds
+        if seen[key] then return nil end
+        if #queue >= state_limit then return limit_error, "incomplete" end
         local state = {
-            step = step, authors = authors, grade = grade, rounds = rounds, parent = parent, edge = edge, exhausted_on = exhausted_on,
+            step = step, authors_lo = authors_lo, authors_hi = authors_hi,
+            grade = grade, rounds = rounds, parent = parent, edge = edge, exhausted_on = exhausted_on,
+            matched_grade = matched_grade, effective_grade = effective_grade,
         }
         if possible_conflict and step.kind == "review" then
             for _, model in ipairs(models_of(step)) do
-                if includes(authors, model) then return self_review_witness(state, model) end
+                if includes_model(authors_lo, authors_hi, masks, model) then
+                    return self_review_witness(state, model), "self_review", state, model
+                end
             end
         end
         seen[key] = true
@@ -511,57 +691,73 @@ local function validate_paths(graph, steps, outgoing, round_index, count)
         if not reached[step.id] then
             reached[step.id], reached_count = true, reached_count + 1
         end
+        return nil
     end
 
-    local function take(state, edge, group, rated)
-        -- The first decision a slice meets rates it. After that only a builder can raise it.
-        local grade = rated or state.grade
-        local rounds, exhausted_on = state.rounds, nil
-        local slot = round_index[edge.id]
-        if slot then
-            local used = rounds:byte(slot)
-            if used == edge.maxRounds then
-                exhausted_on, edge = edge, group.exhausted[1]
-            else
-                rounds = rounds:sub(1, slot - 1) .. string.char(used + 1) .. rounds:sub(slot + 1)
-            end
+    local function next_rounds(rounds, move)
+        local round = move.round
+        if not round.changed then return rounds end
+        local slot = round_index[round.round_edge.id]
+        return rounds:sub(1, slot - 1) .. string.char(rounds:byte(slot) + 1) .. rounds:sub(slot + 1)
+    end
+
+    local function take_move(state, move)
+        if move.blocked then
+            return move.error, "missing_grade", {
+                kind = "missing_grade", grade = move.grade, error = move.error, steps = witness_steps(state),
+            }
         end
-        return enqueue(steps[edge.to], state.authors, grade, rounds, state, edge, exhausted_on)
-    end
-
-    local function follow(state, route, group)
-        local first, second = route[1], route[2]
-        if not second then return take(state, first, group) end
-        if first.grade then
-            -- A complexity without its own link follows the next one up, never one below.
-            -- A slice nobody has rated yet can have any of them.
-            for level = math.max(state.grade, 1), if state.grade == 0 then #grades else state.grade do
-                local best, best_level
-                for _, edge in ipairs(route) do
-                    local at = table.find(grades, edge.grade)
-                    if at >= level and (not best or at < best_level) then best, best_level = edge, at end
-                end
-                if not best then
-                    return "From " .. state.step.title .. ", add a link for " .. grades[level] .. " complexity."
-                end
-                local err = take(state, best, group, level)
-                if err then return err end
+        local err, kind, wstate, reviewer = enqueue(steps[move.edge.to], state.authors_lo, state.authors_hi,
+            move.route_grade, next_rounds(state.rounds, move), state, move.edge, move.round.exhausted_on,
+            move.matched_grade, move.effective_grade)
+        if err then
+            if kind == "self_review" then
+                return err, kind, { kind = "self_review", reviewer = reviewer, error = err, steps = witness_steps(wstate) }
             end
-            return nil
+            return err, kind
         end
-        return take(state, if (first.when == "with") == includes(state.authors, first.author) then first else second, group)
     end
 
-    enqueue(steps[graph.entry], 0, 0, string.rep("\0", count))
+    local function eval_route(state, route, outcome)
+        local moves = route_moves(route, outgoing[state.step.id], state.step, state.grade,
+            function(selector) return includes_model(state.authors_lo, state.authors_hi, masks, selector) end,
+            function(edge)
+                local slot = round_index[edge.id]
+                return if slot then state.rounds:byte(slot) else 0
+            end,
+            outcome)
+        for _, move in ipairs(moves) do
+            local err, kind, witness = take_move(state, move)
+            if err then return err, kind, witness end
+        end
+    end
+
+    local entry_err, entry_kind, entry_state, entry_reviewer = enqueue(steps[graph.entry], 0, 0, nil, string.rep("\0", count))
+    if entry_err then
+        local witness
+        if entry_kind == "self_review" then
+            witness = { kind = "self_review", reviewer = entry_reviewer, error = entry_err, steps = witness_steps(entry_state) }
+        end
+        return result(if entry_kind == "incomplete" then "incomplete" else "invalid", entry_err,
+            { states_visited = #queue, reached = reached, witness = witness })
+    end
     local head = 1
     while head <= #queue do
-        if not walk_all and reached_count == #graph.steps then return end
+        if not walk_all and reached_count == #graph.steps then break end
         local state = queue[head]
         local group = outgoing[state.step.id]
         if group then
-            local err = if group.always then follow(state, group.always, group)
-                else follow(state, group.pass, group) or follow(state, group.fail, group)
-            if err then return err end
+            local err, kind, witness
+            if group.always then
+                err, kind, witness = eval_route(state, group.always, "always")
+            else
+                err, kind, witness = eval_route(state, group.pass, "pass")
+                if not err then err, kind, witness = eval_route(state, group.fail, "fail") end
+            end
+            if err then
+                return result(if kind == "incomplete" then "incomplete" else "invalid", err,
+                    { states_visited = #queue, reached = reached, witness = witness })
+            end
         end
         head += 1
     end
@@ -569,25 +765,399 @@ local function validate_paths(graph, steps, outgoing, round_index, count)
         if reached[step.id] then continue end
         local linked = false
         for _, edge in ipairs(graph.edges) do linked = linked or edge.to == step.id end
-        return "Step " .. step.title .. " can't be reached: " .. (if linked
+        return result("invalid", "Step " .. step.title .. " can't be reached: " .. (if linked
             then "no path from the start meets the conditions of the links to it."
-            else "no link leads to it. Set another step's link to go there.")
+            else "no link leads to it. Set another step's link to go there."),
+            { states_visited = #queue, reached = reached })
     end
+    return result("valid", nil, { states_visited = #queue, reached = reached })
 end
 
 function workflow.validate(graph)
-    if type(graph) ~= "table" or graph.version ~= 2 then return "Only version 2 workflows can be edited." end
-    local err, steps = validate_v2_shape(graph)
-    if err then return err end
-    if graph.autoMerge then
-        local reviewed = false
-        for _, step in ipairs(graph.steps) do reviewed = reviewed or step.kind == "review" end
-        if not graph.separateAuthors then return "Auto-merge needs Self-review protection. Turn it on in Settings." end
-        if not reviewed then return "Auto-merge needs at least one Reviewer step." end
+    return workflow.analyze(graph).error
+end
+
+local function step_view(step)
+    return { id = step.id, title = step.title, kind = step.kind }
+end
+
+local function copy_model(model)
+    if not model then return nil end
+    return { selector = model.selector, effort = model.effort, harness = model.harness, backup_used = model.backup_used == true }
+end
+
+local function chosen_model(step, use_backup)
+    if not step.model then
+        if use_backup then return nil, "The step " .. step.title .. " has no backup model." end
+        return nil
     end
-    local outgoing, route_err, round_index, count = group_routes(graph)
-    if route_err then return route_err end
-    return validate_bounds(graph, outgoing) or validate_paths(graph, steps, outgoing, round_index, count)
+    local source = if use_backup then step.model.backup else step.model
+    if not source then return nil, "The step " .. step.title .. " has no backup model." end
+    return { selector = source.selector, effort = source.effort, harness = source.harness, backup_used = use_backup == true }
+end
+
+local function copy_map(map)
+    local copy = {}
+    for key, value in pairs(map) do copy[key] = value end
+    return copy
+end
+
+local function copy_list(list)
+    local copy = {}
+    for i, value in ipairs(list) do copy[i] = value end
+    return copy
+end
+
+local function copy_rounds(rounds)
+    local copy = {}
+    for id, row in pairs(rounds) do
+        copy[id] = { id = row.id, used = row.used, limit = row.limit, remaining = row.remaining }
+    end
+    return copy
+end
+
+local function add_hypothesis(list, label)
+    if not table.find(list, label) then list[#list + 1] = label end
+end
+
+local function authors_key(authors)
+    local ids = {}
+    for id in pairs(authors) do ids[#ids + 1] = id end
+    table.sort(ids)
+    return json.encode(ids)
+end
+
+local function semantic_key(step_id, authors, grade, rounds, model, bounded_ids)
+    local round_parts = {}
+    for _, id in ipairs(bounded_ids) do
+        local row = rounds[id]
+        round_parts[#round_parts + 1] = id .. "=" .. tostring(row and row.used or 0)
+    end
+    local model_id = if model then model_identity(model.selector) else ""
+    return table.concat({
+        json.encode(step_id),
+        authors_key(authors),
+        json.encode(grade or ""),
+        table.concat(round_parts, ","),
+        json.encode(model_id),
+        if model and model.backup_used then "1" else "0",
+    }, "|")
+end
+
+function workflow.simulator(graph)
+    if type(graph) ~= "table" or graph.version ~= 2 then return nil, "Only version 2 workflows can be edited." end
+    local err, steps = validate_v2_shape(graph)
+    if err then return nil, err end
+    local outgoing, route_err = group_routes(graph)
+    if route_err then return nil, route_err end
+    local bounds_err = validate_bounds(graph, outgoing)
+    if bounds_err then return nil, bounds_err end
+
+    local bounded_ids, limits = {}, {}
+    for _, edge in ipairs(graph.edges) do
+        if type(edge.maxRounds) == "number" then
+            bounded_ids[#bounded_ids + 1] = edge.id
+            limits[edge.id] = edge.maxRounds
+        end
+    end
+
+    local function initial_rounds()
+        local rounds = {}
+        for _, id in ipairs(bounded_ids) do
+            rounds[id] = { id = id, used = 0, limit = limits[id], remaining = limits[id] }
+        end
+        return rounds
+    end
+
+    local sim = {}
+
+    function sim.initial(options)
+        if options ~= nil and type(options) ~= "table" then return nil, "Options must be a table." end
+        local opts = options or {}
+        local grade = opts.grade
+        if grade ~= nil and not table.find(grades, grade) then
+            return nil, "Choose a complexity: easy, medium or hard."
+        end
+        local use_backup = opts.use_backup == true
+        local step = steps[graph.entry]
+        local model, model_err = chosen_model(step, use_backup)
+        if model_err then return nil, model_err end
+        local authors = {}
+        if step.kind == "author" and model then authors[model_identity(model.selector)] = true end
+        local next_grade = raise_grade(grade, step.grade)
+        local grade_raised_by_step = step.grade ~= nil and next_grade ~= grade
+        local hypotheses = {}
+        if use_backup then hypotheses[1] = "backup:" .. step.id end
+        local rounds = initial_rounds()
+        local key = semantic_key(step.id, authors, next_grade, rounds, model, bounded_ids)
+        local at_end = outgoing[step.id] == nil
+        local stop_reason = if at_end then "end" else nil
+        return {
+            step = step_view(step),
+            model = copy_model(model),
+            grade = next_grade,
+            authors = authors,
+            key = key,
+            visited = { [key] = true },
+            repeated = false,
+            stop_reason = stop_reason,
+            rounds = rounds,
+            hypotheses = hypotheses,
+            hypothetical = #hypotheses > 0,
+            conflict = nil,
+            error = nil,
+            reason = {
+                step = step.id,
+                model = copy_model(model),
+                grade_raised_by_step = grade_raised_by_step,
+                author_added = step.kind == "author" and model ~= nil,
+                conflict = nil,
+                ["end"] = at_end,
+            },
+        }
+    end
+
+    function sim.transitions(state)
+        if type(state) ~= "table" then return {} end
+        if type(state.authors) ~= "table" or type(state.rounds) ~= "table" then return {} end
+        if state.stop_reason == "end" or state.stop_reason == "missing_grade" or state.conflict ~= nil then return {} end
+        local step = steps[state.step and state.step.id]
+        if not step then return {} end
+        local group = outgoing[step.id]
+        if not group then return {} end
+        local transitions = {}
+        local function append_blocked(move, outcome, hyps)
+            local hypothetical = #hyps > 0
+            transitions[#transitions + 1] = {
+                outcome = outcome,
+                grade = move.grade,
+                use_backup = false,
+                hypothetical = hypothetical,
+                hypotheses = hyps,
+                blocked = true,
+                stop_reason = "missing_grade",
+                error = move.error,
+                reason = {
+                    outcome = outcome,
+                    edge_id = nil,
+                    exhausted_on = nil,
+                    from_step = step.id,
+                    to_step = nil,
+                    grade_before = state.grade,
+                    grade_after = state.grade,
+                    matched_grade = nil,
+                    jumped_grade = false,
+                    legacy_rule = nil,
+                    rounds = nil,
+                    target_model = nil,
+                    use_backup = false,
+                    hypothetical = hypothetical,
+                    hypotheses = copy_list(hyps),
+                    will_repeat = false,
+                    will_end = false,
+                    blocked = true,
+                    error = move.error,
+                },
+            }
+        end
+        local function append_move(move, outcome)
+            if move.blocked then
+                local hyps = copy_list(state.hypotheses or {})
+                if move.hypothesis_grade then add_hypothesis(hyps, "grade:" .. move.hypothesis_grade) end
+                append_blocked(move, outcome, hyps)
+                return
+            end
+            local dest = steps[move.edge.to]
+            local grade_after = raise_grade(move.route_grade, dest.grade)
+            local base_hypotheses = copy_list(state.hypotheses or {})
+            if move.hypothesis_grade then add_hypothesis(base_hypotheses, "grade:" .. move.hypothesis_grade) end
+            local round = move.round
+            local accounted = round.exhausted_on or round.edge
+            local variants = { false }
+            if dest.model and dest.model.backup then variants[2] = true end
+            for _, use_backup in ipairs(variants) do
+                local target_model = chosen_model(dest, use_backup)
+                local dest_authors = copy_map(state.authors)
+                if dest.kind == "author" and target_model then
+                    dest_authors[model_identity(target_model.selector)] = true
+                end
+                local dest_rounds = copy_rounds(state.rounds)
+                if round.changed then
+                    local id = round.round_edge.id
+                    dest_rounds[id] = { id = id, used = round.used, limit = round.limit, remaining = round.remaining }
+                end
+                local hyps = copy_list(base_hypotheses)
+                if use_backup then add_hypothesis(hyps, "backup:" .. dest.id) end
+                local hypothetical = #hyps > 0
+                local round_reason = {
+                    edge_id = accounted.id,
+                    used = round.used,
+                    limit = round.limit,
+                    remaining = round.remaining,
+                    unlimited = round.unlimited,
+                    exhausted = round.exhausted,
+                }
+                local next_key = semantic_key(dest.id, dest_authors, grade_after, dest_rounds, target_model, bounded_ids)
+                local will_repeat = state.visited ~= nil and state.visited[next_key] == true
+                local conflict = nil
+                if graph.separateAuthors and dest.kind == "review" and target_model
+                    and dest_authors[model_identity(target_model.selector)] then
+                    conflict = target_model.selector
+                end
+                local will_end = conflict == nil and outgoing[dest.id] == nil
+                transitions[#transitions + 1] = {
+                    outcome = outcome,
+                    edge_outcome = move.edge.outcome,
+                    edge_id = move.edge.id,
+                    grade = move.effective_grade,
+                    use_backup = use_backup,
+                    hypothetical = hypothetical,
+                    hypotheses = hyps,
+                    blocked = false,
+                    error = nil,
+                    reason = {
+                        outcome = move.edge.outcome,
+                        edge_id = move.edge.id,
+                        exhausted_on = round.exhausted_on and round.exhausted_on.id or nil,
+                        from_step = step.id,
+                        to_step = dest.id,
+                        grade_before = state.grade,
+                        grade_after = grade_after,
+                        matched_grade = move.matched_grade,
+                        jumped_grade = move.matched_grade ~= nil and move.effective_grade ~= nil
+                            and move.matched_grade ~= move.effective_grade,
+                        legacy_rule = move.legacy_rule and {
+                            when = move.legacy_rule.when,
+                            author = move.legacy_rule.author,
+                            matched = move.legacy_rule.matched,
+                        } or nil,
+                        rounds = round_reason,
+                        target_model = target_model,
+                        use_backup = use_backup,
+                        hypothetical = hypothetical,
+                        hypotheses = copy_list(hyps),
+                        will_repeat = will_repeat,
+                        will_end = will_end,
+                        blocked = false,
+                        error = nil,
+                    },
+                }
+            end
+        end
+
+        local routes = if group.always then { { "always", group.always } }
+            else { { "pass", group.pass }, { "fail", group.fail } }
+        for _, item in ipairs(routes) do
+            local outcome, route = item[1], item[2]
+            local moves = route_moves(route, group, step, state.grade,
+                function(selector) return state.authors[model_identity(selector)] == true end,
+                function(edge)
+                    local row = state.rounds[edge.id]
+                    return if row then row.used else 0
+                end,
+                outcome)
+            for _, move in ipairs(moves) do append_move(move, outcome) end
+        end
+        return transitions
+    end
+
+    function sim.step(state, choice)
+        if type(state) ~= "table" or type(state.visited) ~= "table" then return nil, "Invalid state." end
+        if state.stop_reason == "end" then return nil, "The workflow has ended." end
+        if state.stop_reason == "self_review" or state.conflict ~= nil then return nil, "Self-review stops this path." end
+        if state.stop_reason == "missing_grade" then return nil, "A missing complexity stopped this path." end
+        if type(choice) ~= "table" then return nil, "Choose a transition." end
+        local transitions = sim.transitions(state)
+        if #transitions == 0 then return nil, "No transitions are available." end
+        if choice.outcome == nil then return nil, "Choose an outcome." end
+        local use_backup = choice.use_backup == true
+        local candidates = {}
+        for _, transition in ipairs(transitions) do
+            local outcome_ok = transition.outcome == choice.outcome or transition.edge_outcome == choice.outcome
+            if outcome_ok and transition.use_backup == use_backup
+                and (choice.grade == nil or transition.grade == choice.grade)
+                and (choice.edge_id == nil or transition.edge_id == choice.edge_id)
+                and (type(choice.blocked) ~= "boolean" or transition.blocked == choice.blocked) then
+                candidates[#candidates + 1] = transition
+            end
+        end
+        local transition
+        if #candidates == 1 then
+            transition = candidates[1]
+        elseif #candidates == 0 then
+            return nil, "That transition is not available."
+        elseif choice.grade == nil then
+            return nil, "Choose a complexity: easy, medium or hard."
+        else
+            return nil, "That transition is ambiguous."
+        end
+        if transition.blocked then
+            return {
+                step = step_view(steps[state.step.id]),
+                model = copy_model(state.model),
+                grade = state.grade,
+                authors = copy_map(state.authors),
+                key = state.key,
+                visited = copy_map(state.visited),
+                repeated = state.repeated,
+                stop_reason = "missing_grade",
+                rounds = copy_rounds(state.rounds),
+                hypotheses = copy_list(transition.reason.hypotheses),
+                hypothetical = #transition.reason.hypotheses > 0,
+                conflict = state.conflict,
+                error = transition.error,
+                reason = transition.reason,
+            }, nil
+        end
+        local reason = transition.reason
+        local dest = steps[reason.to_step]
+        local next_model = copy_model(reason.target_model)
+        local next_authors = copy_map(state.authors)
+        if dest.kind == "author" and next_model then
+            next_authors[model_identity(next_model.selector)] = true
+        end
+        local next_grade = reason.grade_after
+        local next_rounds = copy_rounds(state.rounds)
+        local round = reason.rounds
+        if round and round.limit ~= nil and not round.unlimited and not round.exhausted then
+            local id = round.edge_id
+            next_rounds[id] = { id = id, used = round.used, limit = round.limit, remaining = round.remaining }
+        end
+        local next_key = semantic_key(dest.id, next_authors, next_grade, next_rounds, next_model, bounded_ids)
+        local repeated = state.visited[next_key] == true
+        local next_visited = copy_map(state.visited)
+        next_visited[next_key] = true
+        local hypotheses = copy_list(reason.hypotheses)
+        local conflict = nil
+        if graph.separateAuthors and dest.kind == "review" and next_model
+            and next_authors[model_identity(next_model.selector)] then
+            conflict = next_model.selector
+        end
+        local at_end = outgoing[dest.id] == nil
+        local stop_reason
+        if conflict then stop_reason = "self_review"
+        elseif at_end then stop_reason = "end"
+        elseif repeated then stop_reason = "repeated_state"
+        else stop_reason = nil end
+        return {
+            step = step_view(dest),
+            model = next_model,
+            grade = next_grade,
+            authors = next_authors,
+            key = next_key,
+            visited = next_visited,
+            repeated = repeated,
+            stop_reason = stop_reason,
+            rounds = next_rounds,
+            hypotheses = hypotheses,
+            hypothetical = #hypotheses > 0,
+            conflict = conflict,
+            error = nil,
+            reason = reason,
+        }, nil
+    end
+
+    return sim
 end
 
 -- An edit gets one kind of line ending, so the lines it carries along must already have it.
