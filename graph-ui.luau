@@ -1,0 +1,276 @@
+local el = tern.kit.el
+local roles = require("roles")
+local controls = require("controls")
+local labels = require("labels")
+local layout_graph = require("flow-layout").layout_graph
+local map = require("flow-map")
+local inspect = require("inspector")
+
+local button, field, dispatch, short_key = controls.button, controls.field, controls.send, controls.short_key
+local outcomes, short_model, model_line = labels.outcomes, labels.short_model, labels.model_line
+local edge_rule, tries_label, step_name = labels.edge_rule, labels.tries_label, labels.step_name
+local find_model_entry, intelligence, harness_pill = inspect.find_model_entry, inspect.intelligence, inspect.harness_pill
+local model_picker_panel, model_combo = inspect.model_picker_panel, inspect.model_combo
+local effort_control, backup_slot, model_rule_note = inspect.effort_control, inspect.backup_slot, inspect.model_rule_note
+local inspector, inspect_step, inspect_edge = inspect.inspector, inspect.inspect_step, inspect.inspect_edge
+local inspect_step_readonly, inspect_edge_readonly = inspect.inspect_step_readonly, inspect.inspect_edge_readonly
+
+local function index(graph)
+    local nodes, outgoing, review_groups = {}, {}, {}
+    for _, step in ipairs(graph.steps) do
+        nodes[step.id], outgoing[step.id] = step, {}
+    end
+    for _, edge in ipairs(graph.edges) do
+        if nodes[edge.from] and nodes[edge.to] then
+            table.insert(outgoing[edge.from], edge)
+            if nodes[edge.to].kind == "review" then
+                review_groups[edge.from .. ":" .. edge.outcome] = true
+            end
+        end
+    end
+    local routes = {}
+    for _, edge in ipairs(graph.edges) do
+        if review_groups[edge.from .. ":" .. edge.outcome] then table.insert(routes, edge) end
+    end
+    return nodes, outgoing, routes
+end
+
+-- Steps worth a row in the Models view: any with a specific role or a model, else all of them.
+local function model_steps(graph)
+    local items = {}
+    for _, step in ipairs(graph.steps) do
+        if step.model or roles.of(step).id ~= "step" then items[#items + 1] = step end
+    end
+    return if #items > 0 then items else graph.steps
+end
+
+local function models_view(parent, graph, o)
+    local panel = el(parent, "models", "section", { class = "pa-models", ["aria-label"] = "Models" })
+    local head = el(panel, "head", "div", { class = "pa-models-row pa-models-head", ["aria-hidden"] = "true" })
+    for _, name in ipairs({ "Step", "Model", "Effort" }) do
+        el(head, name, "span", { class = "pa-kicker", text = name })
+    end
+    for _, step in ipairs(model_steps(graph)) do
+        local preset = roles.of(step)
+        local model = step.model or { selector = "", effort = "" }
+        local item = el(panel, "row-" .. short_key(step.id), "div", {
+            class = "pa-models-item pa-role-" .. preset.id, ["data-pa-role-step"] = step.id,
+        })
+        local row = el(item, "row", "div", { class = "pa-models-row" })
+        local open = el(row, "step", "button", {
+            class = "pa-models-step", title = "Show in Flow", disabled = if o.disabled then "" else nil,
+            on = { click = dispatch("reveal", step.id) },
+        })
+        el(open, "badge", "span", { class = "pa-node-role", text = preset.label })
+        el(open, "name", "strong", { class = "pa-models-title", text = step_name(step) })
+        local cell = el(row, "model", "div", { class = "pa-models-cell" })
+        local effort = el(row, "effort", "div", { class = "pa-models-cell" })
+        if o.draft then
+            local picker = "role:" .. step.id
+            model_combo(cell, step, picker, o)
+            effort_control(effort, step, o)
+            if o.draft.model_picker == picker then model_picker_panel(item, step, o) end
+            if model.selector ~= "" then
+                local slot, slot_picker = backup_slot(step), picker .. "/backup"
+                local backup_row = el(item, "backup-row", "div", { class = "pa-models-row pa-models-backup" })
+                el(backup_row, "label", "span", { class = "pa-kicker", text = "Backup" })
+                model_combo(el(backup_row, "model", "div", { class = "pa-models-cell" }), slot, slot_picker, o)
+                local backup_effort = el(backup_row, "effort", "div", { class = "pa-models-cell" })
+                if model.backup then effort_control(backup_effort, slot, o) end
+                if o.draft.model_picker == slot_picker then
+                    model_picker_panel(el(item, "backup-picker", "div"), slot, o)
+                end
+            end
+        else
+            local known = find_model_entry(o.models, model)
+            if model.selector == "" then
+                el(cell, "name", "span", { class = "pa-muted", text = "No model" })
+            else
+                local title = el(cell, "title", "span", { class = "pa-model-title" })
+                el(title, "name", "span", { class = "pa-model-name", text = if known then known.name else short_model(model.selector) })
+                intelligence(title, known)
+                harness_pill(title, model)
+                el(cell, "selector", "span", { class = "pa-model-selector", text = model.selector })
+            end
+            el(effort, "level", "span", {
+                class = if model.effort == "" then "pa-muted" else "pa-pill", text = if model.effort == "" then "—" else model.effort,
+            })
+        end
+        if model.backup and not o.draft then
+            el(cell, "backup", "span", {
+                class = "pa-model-selector", text = "Backup: " .. model_line(model.backup, model.backup.selector),
+            })
+        end
+    end
+end
+
+local function detail_fields(parent, graph, o)
+    local draft = o.draft
+    field(parent, "workflow-title", "Title", graph.title, "workflow-title", 120, o.disabled, "Workflow title", draft.gen)
+    if not draft.create then return end
+    for _, spec in ipairs({
+        { "slug", "Short name", draft.slug, 64, "my-workflow" },
+        { "description", "Description", draft.description, 240, "What this workflow does" },
+    }) do
+        local name = spec[1]
+        local row, input = field(parent, "edit-" .. name, spec[2], spec[3], "edit-" .. name, spec[4], o.disabled, spec[5], draft.gen)
+        if o.error and draft.prompt == name then
+            el(row, "problem", "p", { class = "pa-error", role = "alert", text = o.error })
+            o.want_focus("prompt", input)
+        end
+    end
+end
+
+-- Starting points for a new workflow, shown until its steps or links are edited.
+local function template_strip(parent, graph, o)
+    local strip = el(parent, "templates", "div", { class = "pa-template-strip" })
+    local row = el(strip, "row", "div", { class = "pa-template-row", role = "group", ["aria-label"] = "Start from" })
+    el(row, "label", "span", { class = "pa-kicker", text = "Start from" })
+    local current
+    for _, template in ipairs(o.draft.templates) do
+        local active = template.id == o.draft.template
+        if active then current = template end
+        el(row, template.id, "button", {
+            class = "pa-button pa-template", ["data-pa-template"] = template.id, title = template.summary,
+            text = template.label, ["aria-pressed"] = tostring(active),
+            disabled = if o.disabled then "" else nil, on = { click = dispatch("template", template.id) },
+        })
+    end
+    local missing = 0
+    for _, step in ipairs(graph.steps) do
+        if step.kind ~= "task" and not step.model then missing += 1 end
+    end
+    local summary = if current then current.summary else ""
+    el(strip, "summary", "p", {
+        class = "pa-muted", role = "status",
+        text = summary .. (if missing > 0 then " Choose " .. missing .. " models in Models before saving." else ""),
+    })
+end
+
+local function policy_card(page, action, label, on, hint, o)
+    local card = el(page, action .. "-card", "section", { class = "pa-card" })
+    local head = el(card, "head", "div", { class = "pa-links-head" })
+    el(head, "heading", "h3", { text = label })
+    if o.draft then
+        local switch = el(head, action, "button", {
+            class = "pa-switch pa-action-" .. action, role = "switch", ["aria-checked"] = tostring(on),
+            ["aria-label"] = label, disabled = if o.disabled then "" else nil, on = { click = dispatch(action) },
+        })
+        el(switch, "thumb", "span", { class = "pa-switch-thumb", ["aria-hidden"] = "true" })
+    else
+        el(head, "value", "span", { class = "pa-pill", text = if on then "On" else "Off" })
+    end
+    el(card, "hint", "p", { class = "pa-muted", text = hint })
+end
+
+local function settings_view(parent, graph, nodes, routes, o)
+    local page = el(parent, "settings", "div", { class = "pa-settings" })
+    local details = el(page, "details", "section", { class = "pa-card" })
+    el(details, "heading", "h3", { text = "Details" })
+    if o.draft then
+        detail_fields(details, graph, o)
+    else
+        el(details, "title", "p", { class = "pa-setting-value", text = graph.title })
+    end
+
+    policy_card(page, "separation", "Self-review protection", graph.separateAuthors,
+        "Block saving if any path lets a model review code it authored as a Builder.", o)
+    policy_card(page, "auto-merge", "Auto-merge pull requests", graph.autoMerge == true,
+        "Let the workflow merge a finished pull request without asking you. It merges only after the review and every check pass on the latest commit; otherwise the pull request stays open.", o)
+
+    local routing = el(page, "review-routing", "section", { class = "pa-card pa-review-routing" })
+    local routing_head = el(routing, "head", "div", { class = "pa-links-head" })
+    el(routing_head, "heading", "h3", { text = "Review routes" })
+    el(routing_head, "count", "span", { class = "pa-pill", text = tostring(#routes) })
+    if #routes == 0 then
+        el(routing, "empty", "p", { class = "pa-muted", text = "No links lead to a Reviewer step yet." })
+    end
+    local model_rules = false
+    for _, edge in ipairs(graph.edges) do model_rules = model_rules or edge.when ~= nil end
+    if model_rules and o.draft then model_rule_note(routing, o.disabled) end
+    for _, edge in ipairs(routes) do
+        local target = nodes[edge.to]
+        local model = target.model
+        local row = el(routing, short_key(edge.id), "button", {
+            class = "pa-button pa-review-route", ["data-pa-review-route"] = edge.id, title = "Show in Flow",
+            disabled = if o.disabled then "" else nil, on = { click = dispatch("reveal", edge.id) },
+        })
+        local source = el(row, "source", "span", { class = "pa-route-side" })
+        el(source, "from", "span", { class = "pa-kicker", text = "From " .. step_name(nodes[edge.from])
+            .. (if edge.outcome ~= "always" then " · " .. outcomes[edge.outcome] else "")
+            .. (if edge.maxRounds then " · " .. tries_label(edge) else "") })
+        el(source, "rule", "strong", { text = edge_rule(edge) or "Any complexity" })
+        el(row, "arrow", "span", { class = "pa-link-arrow", text = "→", ["aria-hidden"] = "true" })
+        local reviewer = el(row, "reviewer", "span", { class = "pa-route-side" })
+        el(reviewer, "label", "span", { class = "pa-kicker", text = if target.kind == "review" then "Reviewer" else "Not a reviewer" })
+        el(reviewer, "step", "strong", { text = step_name(target) })
+        if model and model.selector ~= "" then
+            el(reviewer, "model", "span", {
+                class = "pa-model-selector", text = model_line(model, model.selector),
+            })
+        end
+    end
+end
+
+local function flow_view(parent, graph, nodes, outgoing, routes, o)
+    local selected = o.selected
+    local row = el(parent, "flow", "div", { class = if selected then "pa-flow-view pa-graph-editor" else "pa-flow-view" })
+    map(row, graph, nodes, outgoing, layout_graph(graph, nodes, outgoing), selected,
+        if o.draft then "select-node" else "select-saved", o.disabled, o.draft ~= nil)
+    if not selected then return end
+    local panel = inspector(row, selected, if o.draft then "Edit" else "Details")
+    local step = nodes[selected]
+    if step then
+        (if o.draft then inspect_step else inspect_step_readonly)(panel, step, graph, outgoing, nodes, o)
+        return
+    end
+    for _, edge in ipairs(graph.edges) do
+        if edge.id ~= selected then continue end
+        if o.draft then
+            inspect_edge(panel, edge, graph, nodes, nodes[edge.to] and nodes[edge.to].kind == "review", o)
+        else
+            inspect_edge_readonly(panel, edge, nodes, o)
+        end
+        break
+    end
+end
+
+local graph_ui = {}
+
+-- The Flow, Models and Settings views of one workflow. Without o.draft it is read-only.
+function graph_ui.studio(parent, graph, o)
+    local nodes, outgoing, routes = index(graph)
+    local bar = el(parent, "views", "div", { class = "pa-view-bar" })
+    local tabs = el(bar, "tabs", "div", { class = "pa-segmented", role = "tablist", ["aria-label"] = "Workflow views" })
+    for _, tab in ipairs({ { "flow", "Flow" }, { "models", "Models" }, { "settings", "Settings" } }) do
+        local id = tab[1]
+        local control = el(tabs, id, "button", {
+            class = "pa-segment", role = "tab", ["data-pa-view"] = id, ["aria-selected"] = tostring(o.view == id),
+            disabled = if o.disabled then "" else nil, on = { click = dispatch("view", id) },
+        })
+        el(control, "label", "span", { text = tab[2] })
+        if id == "models" then
+            el(control, "count", "span", { class = "pa-segment-count", text = tostring(#model_steps(graph)) })
+        end
+    end
+    el(bar, "mode", "div", { class = "pa-stage", text = o.stage })
+
+    if o.draft and o.draft.templates and o.view == "flow" then template_strip(parent, graph, o) end
+    if o.draft and o.draft.create and o.view ~= "settings" then
+        detail_fields(el(parent, "create", "div", { class = "pa-create-strip" }), graph, o)
+    end
+    if o.view == "models" then
+        models_view(parent, graph, o)
+    elseif o.view == "settings" then
+        settings_view(parent, graph, nodes, routes, o)
+    else
+        flow_view(parent, graph, nodes, outgoing, routes, o)
+    end
+end
+
+function graph_ui.preview(parent, graph)
+    local nodes, outgoing = index(graph)
+    map(parent, graph, nodes, outgoing, layout_graph(graph, nodes, outgoing), nil, nil, false, false)
+end
+
+return graph_ui

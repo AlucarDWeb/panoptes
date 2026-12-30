@@ -1,0 +1,21 @@
+schema = 1
+id = "panoptes"
+name = "Panoptes"
+version = "0.1.0"
+description = "Edit and validate workflow skills in a local checkout."
+icon = "workflow"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "workflow"
+title = "Panoptes"
+palette = false
+
+[ui.main]
+entry = "ui.luau"
+modules = [
+    "controls.luau", "roles.luau", "harnesses.luau", "labels.luau", "svg.luau",
+    "flow-order.luau", "flow-layout.luau", "flow-map.luau", "inspector.luau", "graph-ui.luau",
+]
+styles = ["pane.css"]

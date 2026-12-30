@@ -1,0 +1,4 @@
+# Test sandboxes and their screenshots
+.pt-*/
+tests/tmp-shots/
+__pycache__/
