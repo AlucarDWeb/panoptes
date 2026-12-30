@@ -637,10 +637,301 @@ local function inspect_edge_readonly(parent, edge, nodes, o)
     end
 end
 
+local function sim_reason_text(frame)
+    local state = frame and frame.state
+    if not frame or not frame.transition then
+        local parts = { "Start step" }
+        if state and state.model and state.model.backup_used then parts[#parts + 1] = "Backup model" end
+        if state and state.hypothetical then parts[#parts + 1] = "Hypothetical" end
+        return table.concat(parts, " · ")
+    end
+    local transition = frame.transition
+    local reason = transition.reason or {}
+    local parts = {}
+    local outcome_key = reason.outcome or transition.outcome or "always"
+    if reason.blocked then
+        parts[#parts + 1] = "Blocked"
+    else
+        parts[#parts + 1] = outcomes[outcome_key] or tostring(outcome_key)
+    end
+    if reason.edge_id or transition.edge_id then
+        parts[#parts + 1] = "Link " .. (reason.edge_id or transition.edge_id)
+    end
+    if reason.matched_grade then
+        if reason.jumped_grade then
+            local from_grade = transition.grade or reason.grade_before
+            parts[#parts + 1] = "Matched " .. (grades[reason.matched_grade] or reason.matched_grade)
+                .. " (jumped from " .. (grades[from_grade] or tostring(from_grade)) .. ")"
+        else
+            parts[#parts + 1] = "Matched " .. (grades[reason.matched_grade] or reason.matched_grade) .. " complexity"
+        end
+    end
+    if reason.legacy_rule then
+        local rule = reason.legacy_rule
+        local effective_when = if rule.matched ~= false then rule.when elseif rule.when == "with" then "without" else "with"
+        parts[#parts + 1] = "Rule: " .. (if effective_when == "with" then "with " else "without ") .. tostring(rule.author)
+    end
+    if reason.rounds and reason.rounds.exhausted then
+        local rounds = reason.rounds
+        local count = rounds.used or rounds.limit or 0
+        parts[#parts + 1] = "Exhausted after " .. tostring(count) .. (if count == 1 then " round" else " rounds")
+        if reason.exhausted_on then parts[#parts + 1] = "limit " .. tostring(reason.exhausted_on) end
+    end
+    if transition.use_backup or reason.use_backup then
+        local target = reason.target_model
+        parts[#parts + 1] = if target and target.selector then "Backup model " .. target.selector else "Backup model"
+    end
+    if transition.hypothetical or reason.hypothetical then parts[#parts + 1] = "Hypothetical" end
+    if state and state.repeated then parts[#parts + 1] = "Repeats state" end
+    if reason.blocked and reason.error then parts[#parts + 1] = reason.error end
+    return table.concat(parts, " · ")
+end
+
+local function sim_panel(parent, graph, nodes, o)
+    local sim = if type(o.sim) == "table" then o.sim else {}
+    local history = if type(sim.history) == "table" then sim.history else {}
+    local transitions = if type(sim.transitions) == "table" then sim.transitions else {}
+    local analysis = sim.analysis
+    local panel = el(parent, "sim-panel", "section", { class = "pa-inspector pa-sim-panel", ["aria-label"] = "Simulator" })
+    local head = el(panel, "head", "div", { class = "pa-inspector-head" })
+    local top = el(head, "top", "div", { class = "pa-inspector-top" })
+    el(top, "heading", "h3", { text = "Simulator" })
+    button(top, "exit", "Exit", "sim-exit", nil, o.disabled)
+    local meta = el(head, "meta", "div", { class = "pa-inspector-meta" })
+    local mode
+    if o.read_only or not o.draft then
+        mode = "Read only"
+    elseif sim.stale then
+        mode = "Stale"
+    elseif sim.sim_error or (analysis and not analysis.ok) then
+        mode = "Invalid"
+    else
+        mode = "Ready"
+    end
+    el(meta, "mode", "span", { class = "pa-pill pa-sim-mode", text = mode })
+
+    local controls = el(panel, "controls", "div", { class = "pa-sim-controls" })
+    choice(controls, "sim-grade", "Complexity", grades[sim.start_grade or "any"], grade_rows, o.disabled)
+    if sim.entry_has_backup then
+        el(controls, "start-backup", "button", {
+            id = "pa-sim-start-backup",
+            class = "pa-button pa-action-sim-start-backup",
+            text = "Start on backup: " .. (if sim.start_backup then "On" else "Off"),
+            ["aria-pressed"] = tostring(sim.start_backup == true),
+            disabled = if o.disabled then "" else nil,
+            on = { click = dispatch("sim-toggle-backup") },
+        })
+    end
+    local actions = el(controls, "actions", "div", { class = "pa-actions" })
+    button(actions, "back", "Back", "sim-back", nil, o.disabled or sim.stale or #history <= 1)
+    button(actions, "restart", "Restart", "sim-restart", nil, o.disabled)
+
+    if sim.stale then
+        el(panel, "stale", "p", {
+            class = "pa-sim-stale", role = "status",
+            text = "Graph changed — previous simulation is out of date. Restart to simulate the updated draft.",
+        })
+    end
+
+    if sim.sim_error or (analysis and not analysis.ok) then
+        local message = sim.sim_error or (analysis and analysis.error) or "This workflow cannot be simulated."
+        local issue = el(panel, "issue", "div", { class = "pa-sim-issue", role = "alert" })
+        el(issue, "message", "p", { text = message })
+        if analysis and analysis.witness then
+            local witness = analysis.witness
+            local list = el(panel, "witness", "ol", { class = "pa-sim-witness", ["aria-label"] = "Problem path" })
+            for i, row in ipairs(witness.steps or {}) do
+                local step = nodes[row.step_id] or { id = row.step_id, title = row.title or row.step_id, kind = row.kind }
+                local label = step_name(step) .. " (" .. tostring(row.step_id) .. ")"
+                if i > 1 and row.edge_id then
+                    label = "→ " .. (outcomes[row.outcome] or tostring(row.outcome or "Always")) .. " · " .. label
+                end
+                el(list, "w-" .. i, "li", { text = label })
+            end
+            if witness.kind == "missing_grade" then
+                el(list, "missing", "li", { text = "Missing " .. (grades[witness.grade] or tostring(witness.grade)) .. " complexity" })
+            end
+            el(panel, "witness-replay", "button", {
+                class = "pa-button pa-action-sim-witness",
+                text = "Replay problem path",
+                disabled = if o.disabled or sim.sim_error ~= nil then "" else nil,
+                on = { click = dispatch("sim-replay-witness") },
+            })
+        end
+    end
+
+    local frame = history[#history]
+    if not sim.sim_error and frame and frame.state then
+        local state = frame.state
+        local step = nodes[state.step.id] or state.step
+        local preset = roles.of(step)
+        local current = el(panel, "current", "div", { class = "pa-sim-current" })
+        el(current, "heading", "div", { class = "pa-kicker", text = "Current state" })
+        local title_row = el(current, "title", "div", { class = "pa-sim-current-title" })
+        el(title_row, "name", "strong", { text = step_name(step) })
+        el(title_row, "id", "code", { class = "pa-id", text = state.step.id })
+        local tags = el(current, "tags", "div", { class = "pa-sim-tags" })
+        el(tags, "role", "span", { class = "pa-node-role pa-role-" .. preset.id, text = preset.label })
+        if state.model and state.model.selector and state.model.selector ~= "" then
+            el(tags, "model", "span", { class = "pa-pill pa-sim-model", text = model_line(state.model, state.model.selector) })
+            if state.model.backup_used then
+                el(tags, "backup", "span", { class = "pa-pill pa-sim-badge-backup", text = "Backup" })
+            end
+        else
+            el(tags, "runner", "span", { class = "pa-pill pa-sim-runner", text = "Runner" })
+        end
+        if state.hypothetical then
+            el(tags, "hypothetical", "span", { class = "pa-pill pa-sim-badge-hypothetical", text = "Hypothetical" })
+        end
+        local facts = el(current, "facts", "div", { class = "pa-sim-facts" })
+        el(facts, "grade-label", "span", { class = "pa-kicker", text = "Complexity" })
+        el(facts, "grade", "span", { text = if state.grade then (grades[state.grade] or state.grade) else "Not set" })
+
+        el(panel, "rule", "p", { class = "pa-sim-rule", text = sim_reason_text(frame) })
+
+        if state.stop_reason ~= nil then
+            local stop_text
+            if state.stop_reason == "end" then
+                stop_text = "Workflow finished"
+            elseif state.stop_reason == "self_review" then
+                stop_text = "Stopped: self-review by " .. tostring(state.conflict or "a model")
+            elseif state.stop_reason == "missing_grade" then
+                stop_text = "Stopped: " .. tostring(state.error or "missing complexity")
+            elseif state.stop_reason == "repeated_state" then
+                stop_text = "Paused: state repeated (no automatic loop)"
+            else
+                stop_text = "Stopped: " .. tostring(state.stop_reason)
+            end
+            el(panel, "stop", "p", { class = "pa-sim-stop", role = "status", text = stop_text })
+        end
+
+        local author_box = el(panel, "authors", "div", { class = "pa-sim-authors" })
+        el(author_box, "label", "span", { class = "pa-kicker", text = "Authors" })
+        local author_ids = {}
+        for id in pairs(state.authors or {}) do author_ids[#author_ids + 1] = id end
+        table.sort(author_ids)
+        el(author_box, "list", "span", {
+            text = if #author_ids == 0 then "None yet" else table.concat(author_ids, ", "),
+        })
+
+        local rounds_box = el(panel, "rounds", "div", { class = "pa-sim-rounds" })
+        el(rounds_box, "label", "span", { class = "pa-kicker", text = "Retries remaining" })
+        local round_rows = {}
+        for _, edge in ipairs(graph.edges) do
+            local row = state.rounds and state.rounds[edge.id]
+            if row then
+                local dest = nodes[edge.to] or { id = edge.to, title = edge.to }
+                round_rows[#round_rows + 1] = edge.id .. " (" .. (outcomes[edge.outcome] or "Always") .. " → "
+                    .. step_name(dest) .. "): " .. tostring(row.remaining) .. "/" .. tostring(row.limit)
+                    .. " left (" .. tostring(row.used) .. " used)"
+            end
+        end
+        if #round_rows == 0 then
+            el(rounds_box, "none", "span", { class = "pa-muted", text = "No retry limits" })
+        else
+            local list = el(rounds_box, "list", "ul", { class = "pa-sim-rounds-list" })
+            for i, label in ipairs(round_rows) do
+                el(list, "r-" .. i, "li", { text = label })
+            end
+        end
+
+        local trans_box = el(panel, "transitions", "div", { class = "pa-sim-transitions" })
+        el(trans_box, "label", "span", { class = "pa-kicker", text = "Next transitions" })
+        if #transitions == 0 and state.stop_reason == nil then
+            el(trans_box, "empty", "p", { class = "pa-muted", text = "No transitions available." })
+        end
+        for idx, transition in ipairs(transitions) do
+            local reason = transition.reason or {}
+            local item = el(trans_box, "t-" .. idx, "button", {
+                class = "pa-button pa-sim-transition",
+                ["data-pa-sim-transition"] = tostring(idx),
+                disabled = if sim.stale or o.disabled then "" else nil,
+                on = { click = dispatch("sim-step", tostring(idx)) },
+            })
+            local outcome_key = reason.outcome or transition.outcome or "always"
+            local outcome_label = outcomes[outcome_key] or outcomes[transition.outcome] or tostring(outcome_key)
+            local row_top = el(item, "top", "span", { class = "pa-sim-transition-top" })
+            el(row_top, "outcome", "strong", { class = "pa-sim-outcome pa-out-" .. outcome_key, text = outcome_label })
+            if transition.grade then
+                local grade_text = grades[transition.grade] or transition.grade
+                if reason.jumped_grade then
+                    grade_text ..= " → jumps to " .. (grades[reason.matched_grade] or tostring(reason.matched_grade))
+                end
+                el(row_top, "grade", "span", { class = "pa-pill", text = grade_text })
+            end
+            local dest_row = el(item, "dest", "span", { class = "pa-sim-transition-dest" })
+            if reason.blocked then
+                el(dest_row, "arrow", "span", { text = "✕", ["aria-hidden"] = "true" })
+                el(dest_row, "name", "strong", { text = "Blocked" })
+            else
+                local dest = reason.to_step and nodes[reason.to_step]
+                el(dest_row, "arrow", "span", { text = "→", ["aria-hidden"] = "true" })
+                el(dest_row, "name", "strong", { text = if dest then step_name(dest) else (reason.to_step or "Next step") })
+                local dest_preset = roles.of(dest or { kind = "task" })
+                el(dest_row, "role", "span", { class = "pa-node-role pa-role-" .. dest_preset.id, text = dest_preset.label })
+                local target = reason.target_model
+                if target and target.selector and target.selector ~= "" then
+                    el(dest_row, "model", "span", { class = "pa-model-selector", text = model_line(target, target.selector) })
+                end
+            end
+            local row_meta = el(item, "meta", "span", { class = "pa-sim-transition-meta" })
+            local rounds = reason.rounds
+            local retry_text
+            if rounds then
+                if rounds.unlimited then
+                    retry_text = "Until it passes"
+                elseif type(rounds.limit) == "number" then
+                    if rounds.exhausted then
+                        retry_text = "Exhausts → Out of tries"
+                    elseif type(rounds.remaining) == "number" then
+                        retry_text = tostring(rounds.remaining) .. "/" .. tostring(rounds.limit) .. " left"
+                    end
+                end
+            end
+            if retry_text then el(row_meta, "retries", "span", { class = "pa-kicker", text = retry_text }) end
+            if transition.hypothetical or reason.hypothetical then
+                el(row_meta, "hyp", "span", { class = "pa-sim-badge pa-sim-badge-hypothetical", text = "Hypothetical" })
+            end
+            if transition.use_backup or reason.use_backup then
+                el(row_meta, "backup", "span", { class = "pa-sim-badge pa-sim-badge-backup", text = "Backup" })
+            end
+            if reason.will_repeat then
+                el(row_meta, "repeat", "span", { class = "pa-sim-badge pa-sim-badge-repeat", text = "Repeats state" })
+            end
+            if transition.blocked then
+                el(row_meta, "blocked", "span", { class = "pa-sim-badge pa-sim-badge-blocked", text = "Blocked" })
+            end
+        end
+
+        local trace = el(panel, "trace", "ol", { class = "pa-sim-trace", ["aria-label"] = "Path taken" })
+        for i, f in ipairs(history) do
+            local s = f.state
+            local trace_step = nodes[s.step.id] or s.step
+            local trace_preset = roles.of(trace_step)
+            local li = el(trace, "f-" .. i, "li", {
+                class = if i == #history then "pa-sim-trace-item pa-sim-trace-current" else "pa-sim-trace-item",
+            })
+            local trace_head = el(li, "head", "div", { class = "pa-sim-trace-head" })
+            el(trace_head, "index", "span", { class = "pa-kicker", text = "#" .. i })
+            el(trace_head, "name", "strong", { text = step_name(trace_step) })
+            el(trace_head, "role", "span", { class = "pa-node-role pa-role-" .. trace_preset.id, text = trace_preset.label })
+            if s.model and s.model.selector and s.model.selector ~= "" then
+                el(trace_head, "model", "span", { class = "pa-model-selector", text = model_line(s.model, s.model.selector) })
+                if s.model.backup_used then
+                    el(trace_head, "backup", "span", { class = "pa-sim-badge pa-sim-badge-backup", text = "Backup" })
+                end
+            else
+                el(trace_head, "runner", "span", { class = "pa-kicker", text = "Runner" })
+            end
+            el(li, "rule", "span", { class = "pa-sim-trace-rule", text = sim_reason_text(f) })
+        end
+    end
+end
+
 return {
     find_model_entry = find_model_entry, intelligence = intelligence, harness_pill = harness_pill,
     model_picker_panel = model_picker_panel, model_combo = model_combo, effort_control = effort_control,
     backup_slot = backup_slot, inspect_step = inspect_step, model_rule_note = model_rule_note,
     inspect_edge = inspect_edge, inspector = inspector, inspect_step_readonly = inspect_step_readonly,
-    inspect_edge_readonly = inspect_edge_readonly,
+    inspect_edge_readonly = inspect_edge_readonly, simulate = sim_panel,
 }

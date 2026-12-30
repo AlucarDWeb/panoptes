@@ -212,6 +212,49 @@ local function settings_view(parent, graph, nodes, routes, o)
     end
 end
 
+local function sim_overlay(sim)
+    if not sim then return nil end
+    local overlay = { visited_steps = {}, visited_edges = {}, backup_steps = {}, witness_steps = {}, witness_edges = {} }
+    local history = if type(sim.history) == "table" then sim.history else {}
+    if #history >= 1 then
+        local current = history[#history]
+        local current_state = current and current.state
+        local current_step = current_state and current_state.step
+        if current_step then overlay.current = current_step.id end
+        for _, frame in ipairs(history) do
+            local state = frame.state
+            if state and state.step then
+                overlay.visited_steps[state.step.id] = true
+                if state.model and state.model.backup_used then overlay.backup_steps[state.step.id] = true end
+            end
+            local transition = frame.transition
+            if transition then
+                local reason = transition.reason or {}
+                local edge_id = reason.edge_id or transition.edge_id
+                if edge_id then overlay.visited_edges[edge_id] = true end
+            end
+        end
+        if current_step and current_state
+            and (current_state.stop_reason == "self_review" or current_state.stop_reason == "missing_grade") then
+            overlay.conflict_step = current_step.id
+        end
+    end
+    local witness = sim.analysis and sim.analysis.witness
+    if witness and type(witness.steps) == "table" and (not history or #history <= 1) then
+        for _, row in ipairs(witness.steps) do
+            if row.step_id then overlay.witness_steps[row.step_id] = true end
+            if row.edge_id then overlay.witness_edges[row.edge_id] = true end
+        end
+    end
+    return overlay
+end
+
+local function sim_view(parent, graph, nodes, outgoing, o)
+    local row = el(parent, "simulate", "div", { class = "pa-flow-view pa-graph-editor" })
+    map(row, graph, nodes, outgoing, layout_graph(graph, nodes, outgoing), nil, nil, o.disabled, false, sim_overlay(o.sim))
+    inspect.simulate(row, graph, nodes, o)
+end
+
 local function flow_view(parent, graph, nodes, outgoing, routes, o)
     local selected = o.selected
     local row = el(parent, "flow", "div", { class = if selected then "pa-flow-view pa-graph-editor" else "pa-flow-view" })
@@ -242,7 +285,7 @@ function graph_ui.studio(parent, graph, o)
     local nodes, outgoing, routes = index(graph)
     local bar = el(parent, "views", "div", { class = "pa-view-bar" })
     local tabs = el(bar, "tabs", "div", { class = "pa-segmented", role = "tablist", ["aria-label"] = "Workflow views" })
-    for _, tab in ipairs({ { "flow", "Flow" }, { "models", "Models" }, { "settings", "Settings" } }) do
+    for _, tab in ipairs({ { "flow", "Flow" }, { "simulate", "Simulate" }, { "models", "Models" }, { "settings", "Settings" } }) do
         local id = tab[1]
         local control = el(tabs, id, "button", {
             class = "pa-segment", role = "tab", ["data-pa-view"] = id, ["aria-selected"] = tostring(o.view == id),
@@ -263,6 +306,8 @@ function graph_ui.studio(parent, graph, o)
         models_view(parent, graph, o)
     elseif o.view == "settings" then
         settings_view(parent, graph, nodes, routes, o)
+    elseif o.view == "simulate" then
+        sim_view(parent, graph, nodes, outgoing, o)
     else
         flow_view(parent, graph, nodes, outgoing, routes, o)
     end

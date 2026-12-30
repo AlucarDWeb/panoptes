@@ -32,16 +32,23 @@ local function flow_svg(layout)
     return table.concat(out)
 end
 
-local function focus_svg(layout, selected, nodes)
+local function sim_edge_active(sim, id)
+    return sim ~= nil and id ~= nil and ((sim.visited_edges and sim.visited_edges[id] == true)
+        or (sim.witness_edges and sim.witness_edges[id] == true))
+end
+
+local function focus_svg(layout, selected, nodes, sim)
     local out, any = { svg_open(layout) }, false
     for _, item in ipairs(layout.paths) do
         local edge = item.edge
-        if selected == edge.id or (selected and nodes[selected] and edge.from == selected) then
+        local sim_edge = sim_edge_active(sim, edge.id)
+        if selected == edge.id or (selected and nodes[selected] and edge.from == selected) or sim_edge then
             any = true
             local outcome = edge.outcome or "always"
             local back = if item.back then " pa-flow-back" else ""
-            out[#out + 1] = '<path class="pa-flow-focus-glow pa-focus-' .. outcome .. '" d="' .. item.d .. '" fill="none"/>'
-            out[#out + 1] = '<path class="pa-flow-focus-line pa-focus-' .. outcome .. back .. '" d="' .. item.d .. '" fill="none"/>'
+            local extra = if sim_edge then " pa-focus-sim" else ""
+            out[#out + 1] = '<path class="pa-flow-focus-glow pa-focus-' .. outcome .. extra .. '" d="' .. item.d .. '" fill="none"/>'
+            out[#out + 1] = '<path class="pa-flow-focus-line pa-focus-' .. outcome .. back .. extra .. '" d="' .. item.d .. '" fill="none"/>'
             out[#out + 1] = '<polygon class="pa-flow-arrow pa-flow-arrow-focus pa-arrow-' .. outcome .. '" points="' .. item.arrow .. '"/>'
         end
     end
@@ -56,12 +63,14 @@ local outcome_token = {
     exhausted = "--warn",
 }
 
-local function edge_canvas_items(layout, selected, nodes, selectable)
+local function edge_canvas_items(layout, selected, nodes, selectable, sim)
     local items = {}
     for _, item in ipairs(layout.paths) do
         local edge = item.edge
         local hit = if selectable then edge.id else nil
         local active = selected == edge.id
+        local sim_edge = sim_edge_active(sim, edge.id)
+        local lit = active or sim_edge
         local from_selected = selected and nodes[selected] and edge.from == selected
         local tone = outcome_token[edge.outcome or "always"] or "--accent"
 
@@ -87,9 +96,9 @@ local function edge_canvas_items(layout, selected, nodes, selectable)
             items[#items + 1] = {
                 "rect",
                 pill.x, pill.y, pill.w, pill.h,
-                fill = if active then "--bg-6" else "--bg-4",
-                stroke = if active or from_selected then tone else "--l3",
-                width = if active then 1.8 else 1,
+                fill = if lit then "--bg-6" else "--bg-4",
+                stroke = if lit or from_selected then tone else "--l3",
+                width = if lit then 1.8 else 1,
                 radius = 11,
                 hit = hit,
             }
@@ -104,8 +113,8 @@ local function edge_canvas_items(layout, selected, nodes, selectable)
                 "text",
                 pill.x + 17, pill.y + 14.5, label,
                 size = 10.5,
-                weight = if active then 700 else 600,
-                ink = if active then "--t1" else "--t2",
+                weight = if lit then 700 else 600,
+                ink = if lit then "--t1" else "--t2",
                 hit = hit,
             }
         elseif selectable then
@@ -126,17 +135,42 @@ local function edge_canvas_items(layout, selected, nodes, selectable)
                 radius = 2,
                 hit = hit,
             }
+        elseif sim_edge then
+            items[#items + 1] = {
+                "rect",
+                item.lx - 5, item.ly - 5, 10, 10,
+                fill = "--bg-4",
+                stroke = tone,
+                width = 1.4,
+                radius = 5,
+                hit = hit,
+            }
+            items[#items + 1] = {
+                "rect",
+                item.lx - 2, item.ly - 2, 4, 4,
+                fill = tone,
+                radius = 2,
+                hit = hit,
+            }
         end
     end
     return items
 end
 
-local function node(slot, step, lines, graph, selected, selectable, disabled, has_outgoing, reachable, select_action)
+local function node(slot, step, lines, graph, selected, selectable, disabled, has_outgoing, reachable, select_action, sim)
     local preset = roles.of(step)
     local classes = "pa-flow-node pa-map-step pa-kind-" .. step.kind .. " pa-role-" .. preset.id
     if graph.entry == step.id then classes ..= " pa-node-entry" end
     if not has_outgoing then classes ..= " pa-node-exit" end
     if not reachable then classes ..= " pa-node-orphan" end
+    local sim_path = sim and ((sim.visited_steps and sim.visited_steps[step.id] == true)
+        or (sim.witness_steps and sim.witness_steps[step.id] == true))
+    local sim_current = sim and sim.current == step.id
+    local sim_backup = sim and sim.backup_steps and sim.backup_steps[step.id] == true
+    local sim_conflict = sim and sim.conflict_step == step.id
+    if sim_path then classes ..= " pa-node-sim-path" end
+    if sim_current then classes ..= " pa-node-sim-current" end
+    if sim_conflict then classes ..= " pa-node-sim-conflict" end
     local model = step.model
     local skills = step.skills
     local title_text = if step.title == "" then "Untitled step" else step.title
@@ -159,6 +193,15 @@ local function node(slot, step, lines, graph, selected, selectable, disabled, ha
     end
     if not reachable then
         el(head, "orphan", "span", { class = "pa-node-pill pa-node-pill-orphan", text = "Not reachable" })
+    end
+    if sim_current then
+        el(head, "sim-current", "span", { class = "pa-node-pill pa-node-pill-sim-current", text = "Current" })
+    end
+    if sim_backup then
+        el(head, "sim-backup", "span", { class = "pa-node-pill pa-node-pill-sim-backup", text = "Backup" })
+    end
+    if sim_conflict then
+        el(head, "sim-conflict", "span", { class = "pa-node-pill pa-node-pill-sim-conflict", text = "Conflict" })
     end
     if skills and #skills > 0 then
         el(head, "skills", "span", {
@@ -191,7 +234,7 @@ local function legend(heading, graph)
     end
 end
 
-local function map(parent, graph, nodes, outgoing, layout, selected, action, disabled, can_add)
+local function map(parent, graph, nodes, outgoing, layout, selected, action, disabled, can_add, sim)
     local selectable = action ~= nil
     local board = el(parent, "map", "section", { class = "pa-board pa-map", ["aria-label"] = "Workflow graph" })
     local heading = el(board, "heading", "div", { class = "pa-board-heading" })
@@ -226,13 +269,13 @@ local function map(parent, graph, nodes, outgoing, layout, selected, action, dis
         .. " pa-bl-" .. layout.back_lanes .. " pa-sl-" .. layout.right_lanes
     local canvas = el(scroll, "canvas", "div", { class = stage_classes })
     el(canvas, "links", "div", { class = "pa-flow-links", ["aria-hidden"] = "true", svg = flow_svg(layout) })
-    local focus = focus_svg(layout, selected, nodes)
+    local focus = focus_svg(layout, selected, nodes, sim)
     if focus then
         el(canvas, "focus", "div", { class = "pa-flow-focus", ["aria-hidden"] = "true", svg = focus })
     end
     local label_props = {
         class = if selectable then "pa-flow-labels pa-flow-labels-interactive" else "pa-flow-labels",
-        canvas = edge_canvas_items(layout, selected, nodes, selectable),
+        canvas = edge_canvas_items(layout, selected, nodes, selectable, sim),
     }
     if selectable and not disabled then
         label_props.on = {
@@ -252,7 +295,7 @@ local function map(parent, graph, nodes, outgoing, layout, selected, action, dis
                 motion = { flip = 240 },
             })
             node(slot, step, slot_box.lines, graph, selected, selectable, disabled, #outgoing[step.id] > 0,
-                layout.reachable[step.id] == true, action)
+                layout.reachable[step.id] == true, action, sim)
         end
     end
 end

@@ -342,7 +342,7 @@ local function content(editor, state, snap, want_focus)
         local draft = state.edit
         graph_ui.studio(editor, draft.graph, {
             stage = if draft.create then "New workflow" elseif state.convertible then "Converting" else "Editing",
-            draft = draft, view = state.view, selected = draft.selected, disabled = state.busy,
+            draft = draft, view = state.view, selected = draft.selected, disabled = state.busy, sim = state.sim,
             skills = skills, claude_skills = claude_skills, models = models, error = state.error, want_focus = want_focus,
         })
     elseif state.importing then
@@ -361,7 +361,7 @@ local function content(editor, state, snap, want_focus)
     elseif state.skill and state.skill.graph then
         graph_ui.studio(el(editor, "saved-" .. controls.short_key(state.skill.slug), "div", { class = "pa-studio" }), state.skill.graph, {
             stage = if snap then "Read only" else "Saved",
-            view = state.view, selected = state.inspect, disabled = state.busy, read_only = snap ~= nil,
+            view = state.view, selected = state.inspect, disabled = state.busy, read_only = snap ~= nil, sim = state.sim,
             skills = skills, claude_skills = claude_skills, models = models, want_focus = want_focus,
         })
     elseif state.skill then
@@ -390,7 +390,8 @@ local function render(ui, state)
         if state.error and not (draft and draft.prompt) then error_banner(page, state.error) end
         if state.notice then el(page, "notice", "div", { class = "pa-notice", role = "status", text = state.notice }) end
 
-        local in_flow = state.view == "flow" and not state.preview and (draft or (state.skill and state.skill.graph))
+        local in_flow = (state.view == "flow" or state.view == "simulate")
+            and not state.preview and (draft or (state.skill and state.skill.graph))
         local editor = el(page, "editor", "main", { class = if in_flow then "pa-editor pa-editor-flow" else "pa-editor" })
         content(editor, state, snap, want_focus)
     end)

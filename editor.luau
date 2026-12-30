@@ -370,4 +370,232 @@ function editor.apply(draft, ev)
     return true
 end
 
+-- Simulation sessions are plain JSON tables: the host persists them and rebuilds the simulator on demand.
+local function sim_find_step(graph, id)
+    for _, step in ipairs(graph.steps) do
+        if step.id == id then return step end
+    end
+end
+
+local function sim_matches_model(model, selector)
+    return model ~= nil and type(model.selector) == "string" and type(selector) == "string"
+        and workflow.model_identity(model.selector) == workflow.model_identity(selector)
+end
+
+local function sim_matches_any(model, selectors)
+    if not model or type(selectors) ~= "table" then return false end
+    for _, selector in ipairs(selectors) do
+        if sim_matches_model(model, selector) then return true end
+    end
+    return false
+end
+
+local function sim_wants_backup(step, selectors)
+    if not step or not step.model or not step.model.backup then return false end
+    if step.kind ~= "author" and step.kind ~= "review" then return false end
+    return sim_matches_any(step.model.backup, selectors) and not sim_matches_any(step.model, selectors)
+end
+
+local function sim_needed_authors(witness, rows)
+    local needed, seen = {}, {}
+    local function add(selector)
+        if type(selector) ~= "string" or selector == "" then return end
+        local identity = workflow.model_identity(selector)
+        if not seen[identity] then
+            seen[identity] = true
+            needed[#needed + 1] = selector
+        end
+    end
+    add(witness.reviewer)
+    for _, row in ipairs(rows) do
+        if row.when == "with" then add(row.author) end
+    end
+    return needed
+end
+
+local function sim_replay_backup(step, author_needed, review_needed)
+    if not step then return false end
+    if step.kind == "author" then return sim_wants_backup(step, author_needed) end
+    if step.kind == "review" then return sim_wants_backup(step, review_needed) end
+    return false
+end
+
+local function sim_analysis(analysis)
+    return {
+        ok = analysis.ok,
+        complete = analysis.complete,
+        status = analysis.status,
+        error = analysis.error,
+        witness = analysis.witness,
+    }
+end
+
+local function sim_fields(opts)
+    opts = if type(opts) == "table" then opts else {}
+    local grade = opts.start_grade
+    if grade ~= "easy" and grade ~= "medium" and grade ~= "hard" then grade = nil end
+    return {
+        source = if opts.source == "saved" then "saved" else "edit",
+        revision = if type(opts.revision) == "number" then opts.revision else 0,
+        start_grade = grade,
+        start_backup = opts.start_backup == true,
+    }
+end
+
+function editor.sim_start(graph, opts)
+    local fields = sim_fields(opts)
+    local analysis = workflow.analyze(graph)
+    local sim, sim_err = workflow.simulator(graph)
+    local entry = if type(graph) == "table" and type(graph.steps) == "table"
+        then sim_find_step(graph, graph.entry) else nil
+    local entry_has_backup = entry ~= nil and entry.model ~= nil and entry.model.backup ~= nil
+    local start_backup = fields.start_backup
+    if start_backup and not entry_has_backup then start_backup = false end
+    local session = {
+        source = fields.source, revision = fields.revision, stale = false,
+        start_grade = fields.start_grade, start_backup = start_backup,
+        analysis = sim_analysis(analysis), sim_error = sim_err,
+        history = {}, transitions = {}, entry_has_backup = entry_has_backup,
+    }
+    if not sim then return session end
+    local initial, init_err = sim.initial({ grade = fields.start_grade, use_backup = start_backup })
+    if not initial then
+        session.sim_error = init_err
+        return session
+    end
+    session.history = { { state = initial, transition = nil } }
+    session.transitions = sim.transitions(initial)
+    return session
+end
+
+function editor.sim_step(session, graph, index)
+    if type(session) ~= "table" then return false, "Start the simulation first." end
+    if session.stale then return false, "Restart the simulation after editing the graph." end
+    if session.sim_error then return false, session.sim_error end
+    local i = type(index) == "string" and tonumber(index) or index
+    local history, transitions = session.history, session.transitions
+    if type(i) ~= "number" or i % 1 ~= 0 or not history or #history == 0
+        or not transitions or i < 1 or i > #transitions then
+        return false, "That transition is not available."
+    end
+    local sim, err = workflow.simulator(graph)
+    if not sim then return false, err end
+    local current, chosen = history[#history], transitions[i]
+    local next_state, step_err = sim.step(current.state, chosen)
+    if not next_state then return false, step_err end
+    history[#history + 1] = { state = next_state, transition = chosen }
+    session.transitions = sim.transitions(next_state)
+    return true
+end
+
+function editor.sim_back(session, graph)
+    if type(session) ~= "table" then return false, "Start the simulation first." end
+    if session.stale then return false, "Restart the simulation after editing the graph." end
+    if session.sim_error then return false, session.sim_error end
+    local history = session.history
+    if not history or #history <= 1 then return false, "There is no earlier step." end
+    local sim, err = workflow.simulator(graph)
+    if not sim then return false, err end
+    table.remove(history)
+    session.transitions = sim.transitions(history[#history].state)
+    return true
+end
+
+function editor.sim_replay_witness(session, graph)
+    if type(session) ~= "table" then return false, "Start the simulation first." end
+    if session.stale then return false, "Restart the simulation after editing the graph." end
+    if session.sim_error then return false, session.sim_error end
+    local witness = session.analysis and session.analysis.witness
+    if not witness or type(witness.steps) ~= "table" or #witness.steps == 0 then
+        return false, "There is no problem path to replay."
+    end
+    local sim, err = workflow.simulator(graph)
+    if not sim then return false, err end
+    local rows = witness.steps
+    local author_needed = sim_needed_authors(witness, rows)
+    local review_needed = {}
+    if type(witness.reviewer) == "string" and witness.reviewer ~= "" then review_needed[1] = witness.reviewer end
+    local first = rows[1]
+    local start_grade = first.effective_grade or nil
+    local entry = sim_find_step(graph, first.step_id)
+    local start_backup = sim_replay_backup(entry, author_needed, review_needed)
+    local state, init_err = sim.initial({ grade = start_grade, use_backup = start_backup })
+    if not state then return false, init_err end
+    local history = { { state = state, transition = nil } }
+    local transitions = sim.transitions(state)
+    for i = 2, #rows do
+        local row = rows[i]
+        local dest = sim_find_step(graph, row.step_id)
+        local use_backup = sim_replay_backup(dest, author_needed, review_needed)
+        local chosen
+        for _, transition in ipairs(transitions) do
+            local reason = transition.reason
+            if not transition.blocked and reason
+                and reason.edge_id == row.edge_id
+                and reason.to_step == row.step_id
+                and (reason.exhausted_on or nil) == (row.exhausted_on or nil)
+                and (row.outcome == nil or transition.edge_outcome == row.outcome or reason.outcome == row.outcome)
+                and (row.effective_grade == nil or transition.grade == row.effective_grade)
+                and (row.matched_grade == nil or reason.matched_grade == row.matched_grade)
+                and transition.use_backup == use_backup then
+                chosen = transition
+                break
+            end
+        end
+        if not chosen then return false, "The problem path no longer matches this graph." end
+        local next_state, step_err = sim.step(state, chosen)
+        if not next_state then return false, step_err end
+        history[#history + 1] = { state = next_state, transition = chosen }
+        state = next_state
+        transitions = sim.transitions(state)
+    end
+    if witness.kind == "missing_grade" then
+        local chosen
+        for _, transition in ipairs(transitions) do
+            if transition.blocked and transition.grade == witness.grade
+                and (witness.error == nil or transition.error == witness.error) then
+                chosen = transition
+                break
+            end
+        end
+        if not chosen then return false, "The missing complexity no longer matches this graph." end
+        local stopped, step_err = sim.step(state, chosen)
+        if not stopped then return false, step_err end
+        history[#history + 1] = { state = stopped, transition = chosen }
+        transitions = sim.transitions(stopped)
+    elseif witness.kind == "self_review" then
+        if state.stop_reason ~= "self_review" then
+            return false, "The problem path did not reach a self-review."
+        end
+    else
+        return false, "This problem path cannot be replayed."
+    end
+    session.history = history
+    session.transitions = transitions
+    session.start_grade = start_grade
+    session.start_backup = start_backup
+    return true
+end
+
+function editor.sim_valid(sim)
+    if type(sim) ~= "table" then return false end
+    if sim.source ~= "edit" and sim.source ~= "saved" then return false end
+    if type(sim.history) ~= "table" or type(sim.transitions) ~= "table" then return false end
+    if sim.sim_error == nil and #sim.history == 0 then return false end
+    for _, frame in ipairs(sim.history) do
+        local state = type(frame) == "table" and frame.state
+        if type(state) ~= "table" or type(state.step) ~= "table"
+            or type(state.step.id) ~= "string" or state.step.id == ""
+            or type(state.authors) ~= "table" or type(state.rounds) ~= "table"
+            or type(state.visited) ~= "table" then
+            return false
+        end
+    end
+    return true
+end
+
+function editor.sim_invalidate(session)
+    if type(session) == "table" then session.stale = true end
+end
+
 return editor
