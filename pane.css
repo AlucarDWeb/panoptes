@@ -1140,6 +1140,32 @@
 :scope .pa-action-custom-model { align-self: flex-start; min-height: 26px; padding: 3px 9px; font-size: 11.5px; }
 :scope .pa-effort-input { width: 100%; max-width: 220px; font-family: var(--mono); font-size: 11.5px; }
 
+/* Experiment view */
+:scope .pa-experiment-view { display: flex; flex-direction: column; gap: 10px; max-width: 860px; margin: 0 auto; min-width: 0; }
+:scope .pa-experiment-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+:scope .pa-exp-status { margin: 0 !important; font-size: 11.5px; overflow-wrap: anywhere; }
+:scope .pa-exp-note { margin: 0 !important; font-size: 11.5px; line-height: 1.45; }
+:scope .pa-exp-card { min-width: 0; }
+:scope .pa-exp-card h4 { margin: 3px 0 0; color: var(--t2); font-size: 11.5px; font-weight: 650; }
+:scope .pa-exp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+:scope .pa-exp-subcard {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 10px;
+    border-radius: var(--r-card);
+    background: var(--bg-2);
+    box-shadow: inset 0 0 0 1px var(--l1);
+}
+:scope .pa-exp-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+:scope .pa-exp-item-head strong { font-size: 12px; }
+:scope .pa-exp-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+:scope .pa-exp-switch-label { color: var(--t2); font-size: 11.5px; font-weight: 600; overflow-wrap: anywhere; }
+:scope .pa-exp-exclusion-row { display: flex; align-items: flex-end; gap: 6px; min-width: 0; }
+:scope .pa-exp-exclusion-row > .pa-field { flex: 1 1 0; min-width: 0; }
+:scope .pa-experiment-view .pa-field textarea { min-height: 70px; }
+
 /* Settings view */
 :scope .pa-settings { display: flex; flex-direction: column; gap: 10px; max-width: 860px; margin: 0 auto; }
 :scope .pa-card {
@@ -1376,6 +1402,8 @@
     :scope .pa-flow-view > .pa-inspector { overflow: visible; }
     :scope .pa-create-strip { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     :scope .pa-create-strip .pa-field:last-child { grid-column: 1 / -1; }
+    :scope .pa-view-bar { flex-wrap: wrap; }
+    :scope .pa-exp-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
     :scope .pa-error, :scope .pa-notice, :scope .pa-document, :scope .pa-carly-review, :scope .pa-conversion-form, :scope .pa-inspector, :scope .pa-flow-pulse, :scope .pa-flow-focus { animation: none; }

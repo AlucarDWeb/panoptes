@@ -343,6 +343,7 @@ local function content(editor, state, snap, want_focus)
         graph_ui.studio(editor, draft.graph, {
             stage = if draft.create then "New workflow" elseif state.convertible then "Converting" else "Editing",
             draft = draft, view = state.view, selected = draft.selected, disabled = state.busy, sim = state.sim,
+            experiment = state.experiment, experiment_status = state.experiment_status, experiment_gen = state.experiment_gen or 0,
             skills = skills, claude_skills = claude_skills, models = models, error = state.error, want_focus = want_focus,
         })
     elseif state.importing then
@@ -362,6 +363,7 @@ local function content(editor, state, snap, want_focus)
         graph_ui.studio(el(editor, "saved-" .. controls.short_key(state.skill.slug), "div", { class = "pa-studio" }), state.skill.graph, {
             stage = if snap then "Read only" else "Saved",
             view = state.view, selected = state.inspect, disabled = state.busy, read_only = snap ~= nil, sim = state.sim,
+            experiment = state.experiment, experiment_status = state.experiment_status, experiment_gen = state.experiment_gen or 0,
             skills = skills, claude_skills = claude_skills, models = models, want_focus = want_focus,
         })
     elseif state.skill then

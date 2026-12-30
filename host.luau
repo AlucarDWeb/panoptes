@@ -3,6 +3,7 @@ local workflow = require("./workflow")
 local storage = require("./storage")
 local editor = require("./editor")
 local templates = require("./templates")
+local experiment = require("./experiment")
 local carly = require("./carly-host")
 
 local requests = {}
@@ -99,7 +100,106 @@ local function reset_document(state)
     state.edit, state.preview, state.skill, state.source, state.import, state.inspect = nil, nil, nil, nil, nil, nil
     state.sim = nil
     state.error, state.notice = nil, nil
+    state.experiment, state.experiment_status, state.experiment_gen = nil, nil, 0
     state.view, state.carly_open = "flow", false
+end
+
+local function experiment_slug(state)
+    local raw = if state.edit then state.edit.slug else if state.skill then state.skill.slug else nil
+    if type(raw) == "string" then
+        local slug = raw:match("^%s*(.-)%s*$")
+        if workflow.valid_slug(slug) then return slug end
+    end
+    return "synthetic-experiment"
+end
+
+local function tag_experiment(draft)
+    if type(draft) ~= "table" then return draft end
+    if type(draft.alternatives) == "table" then tern.json.array(draft.alternatives) end
+    if type(draft.tasks) == "table" then tern.json.array(draft.tasks) end
+    if type(draft.checks) == "table" then tern.json.array(draft.checks) end
+    if type(draft.exclusions) == "table" then tern.json.array(draft.exclusions) end
+    return draft
+end
+
+local function parse_number(value)
+    local n = tonumber(value)
+    if n ~= nil and n == n and n ~= math.huge and n ~= -math.huge then
+        if n == 0 then n = 0 end
+        return n
+    end
+    return value
+end
+
+local function ensure_experiment(state)
+    if type(state.experiment) ~= "table" then
+        state.experiment = experiment.default(experiment_slug(state))
+    end
+    state.experiment_gen = state.experiment_gen or 0
+    return tag_experiment(state.experiment)
+end
+
+local function experiment_edited(state, structural)
+    state.error, state.notice, state.experiment_status = nil, nil, nil
+    if structural then state.experiment_gen = (state.experiment_gen or 0) + 1 end
+end
+
+local experiment_number_fields = {
+    ["exp-policy-minPassDelta"] = { "promotion", "minPassDelta" },
+    ["exp-policy-maxRegression"] = { "promotion", "maxRegression" },
+    ["exp-policy-minCompletedRate"] = { "promotion", "minCompletedRate" },
+    ["exp-policy-maxCostUsd"] = { "budget", "maxCostUsd" },
+    ["exp-policy-maxTokens"] = { "budget", "maxTokens" },
+    ["exp-policy-maxWallMinutes"] = { "budget", "maxWallMinutes" },
+    ["exp-policy-minSamplesPerVariant"] = { "inconclusive", "minSamplesPerVariant" },
+    ["exp-policy-maxTieRate"] = { "inconclusive", "maxTieRate" },
+    ["exp-policy-minEffectSize"] = { "inconclusive", "minEffectSize" },
+}
+
+local experiment_variant_fields = {
+    id = true, label = true, model = true, effort = true, harness = true,
+    workflowRef = true, instructionsRef = true, policyRef = true,
+}
+
+local function next_experiment_id(existing, prefix, start)
+    local used = {}
+    for _, item in ipairs(existing) do
+        if type(item) == "table" and item.id ~= nil then used[item.id] = true end
+    end
+    local n = start or (#existing + 1)
+    while used[prefix .. tostring(n)] do n += 1 end
+    return prefix .. tostring(n), n
+end
+
+local function add_experiment_alternative(state, draft)
+    local baseline = draft.baseline or {}
+    local id, n = next_experiment_id(draft.alternatives, "alternative-", #draft.alternatives + 1)
+    if baseline.id == id then
+        id, n = next_experiment_id(draft.alternatives, "alternative-", n + 1)
+    end
+    local alt = {
+        id = id,
+        label = "Alternative " .. tostring(n),
+        model = baseline.model,
+        effort = baseline.effort,
+        harness = baseline.harness,
+        workflowRef = baseline.workflowRef,
+        instructionsRef = baseline.instructionsRef,
+        policyRef = baseline.policyRef,
+    }
+    local factor = draft.factor
+    if factor == "model" then
+        alt.model = "synthetic/model-alt" .. tostring(n)
+    elseif factor == "effort" then
+        alt.effort = if baseline.effort == "medium" then "high" else "medium"
+    elseif factor == "workflow" then
+        alt.workflowRef = "workflows/alternative-" .. tostring(n)
+    elseif factor == "policy" then
+        alt.policyRef = "policies/alternative-" .. tostring(n) .. ".md"
+    else
+        alt.instructionsRef = "instructions/alternative-" .. tostring(n) .. ".md"
+    end
+    table.insert(draft.alternatives, alt)
 end
 
 local function bind_checkout(state, checkout)
@@ -303,10 +403,12 @@ tern.block.define("workflow", {
         if type(saved) ~= "table" then return state end
         if type(saved.path) == "string" then state.path = saved.path end
         if type(saved.path_gen) == "number" then state.path_gen = saved.path_gen end
-        if table.find({ "flow", "simulate", "models", "settings" }, saved.view) then state.view = saved.view end
+        if table.find({ "flow", "simulate", "models", "settings", "experiment" }, saved.view) then state.view = saved.view end
         for _, key in ipairs({ "checkout", "skill", "source", "edit", "preview", "sources" }) do
             if type(saved[key]) == "table" then state[key] = saved[key] end
         end
+        if experiment.draft_valid(saved.experiment) then state.experiment = saved.experiment end
+        if type(saved.experiment_gen) == "number" then state.experiment_gen = saved.experiment_gen end
         if editor.sim_valid(saved.sim) then state.sim = saved.sim end
         -- The page keeps typed text by itself, so it only gets the text that a reload took from it.
         if type(saved.import) == "string" then state.import, state.import_restored = saved.import, saved.import end
@@ -333,6 +435,7 @@ tern.block.define("workflow", {
                 editor.sim_invalidate(state.sim)
             end
         end
+        if state.view == "experiment" then ensure_experiment(state) end
         return state
     end,
     -- What a reload or a restart of Tern must not lose.
@@ -345,6 +448,7 @@ tern.block.define("workflow", {
             path = state.path, path_gen = state.path_gen, checkout = state.checkout,
             skill = state.skill, source = state.source, edit = state.edit, preview = state.preview,
             sources = state.sources, import = state.import, inspect = state.inspect, view = state.view, sim = state.sim,
+            experiment = tag_experiment(state.experiment), experiment_gen = state.experiment_gen or 0,
             error = state.error, notice = state.notice, notice_until = state.notice_until, saving = state.saving,
             carly_open = state.carly_open == true,
             carly_lost = proposal == "waiting" or proposal == "ready" or proposal == "rejected" or proposal == "expired",
@@ -353,12 +457,15 @@ tern.block.define("workflow", {
     title = function() return "Panoptes" end,
     model = function(state)
         local draft = state.edit
+        if state.view == "experiment" then ensure_experiment(state) end
         return {
             path = state.path, path_gen = state.path_gen,
             checkout = state.checkout, busy = state.busy,
             error = state.error, notice = state.notice,
             skill = state.skill, inspect = state.inspect,
             view = state.view, sim = state.sim, carly_open = state.carly_open == true, skill_query = state.skill_query,
+            experiment = state.experiment, experiment_status = state.experiment_status,
+            experiment_gen = state.experiment_gen or 0,
             picker_open = state.picker_open == true,
             sources_open = state.sources_open == true,
             sources = state.sources,
@@ -450,10 +557,198 @@ tern.block.define("workflow", {
                 -- Longer: there is a path to read.
                 notify(state, cx, "Exported to " .. result.path, longest_notice)
             end)
-        elseif action == "view" and not state.preview and table.find({ "flow", "simulate", "models", "settings" }, value) then
+        elseif action == "exp-validate" then
+            if state.edit then state.edit.prompt = nil end
+            local draft = ensure_experiment(state)
+            local err = experiment.validate(draft)
+            if err then
+                state.error, state.notice, state.experiment_status = err, nil, nil
+            else
+                state.error = nil
+                local message = "Experiment configuration is valid (" .. experiment.config_id(draft) .. ")."
+                state.experiment_status = message
+                notify(state, cx, message, longest_notice)
+            end
+        elseif action == "exp-export" then
+            if state.edit then state.edit.prompt = nil end
+            local draft = ensure_experiment(state)
+            local bundle, err = experiment.build_bundle(draft)
+            if not bundle then
+                state.error, state.notice, state.experiment_status = err, nil, nil
+            else
+                run(state, cx, { op = "export-experiment", slug = bundle.id, files = bundle.files }, function(result)
+                    local message = "Exported experiment bundle to " .. result.path
+                    state.experiment_status = message
+                    notify(state, cx, message, longest_notice)
+                end)
+            end
+        elseif action == "exp-judge-toggle" then
+            local draft = ensure_experiment(state)
+            local on = not (type(draft.judge) == "table" and draft.judge.required == true)
+            if on then
+                draft.judge = { required = true, model = "", rubric = "", swapPairOrder = true, treatOrderFlipAsTie = true }
+            else
+                draft.judge = { required = false }
+            end
+            experiment_edited(state, true)
+        elseif action == "exp-alt-add" then
+            local draft = ensure_experiment(state)
+            if #draft.alternatives < 8 then
+                add_experiment_alternative(state, draft)
+                experiment_edited(state, true)
+            end
+        elseif action == "exp-alt-remove" then
+            local draft = ensure_experiment(state)
+            local idx = tonumber(value)
+            if idx and draft.alternatives[idx] then
+                table.remove(draft.alternatives, idx)
+                experiment_edited(state, true)
+            end
+        elseif action == "exp-task-add" then
+            local draft = ensure_experiment(state)
+            if #draft.tasks < 64 then
+                local id, n = next_experiment_id(draft.tasks, "task-", #draft.tasks + 1)
+                table.insert(draft.tasks, { id = id, title = "Task " .. tostring(n), prompt = "Complete the synthetic task." })
+                experiment_edited(state, true)
+            end
+        elseif action == "exp-task-remove" then
+            local draft = ensure_experiment(state)
+            local idx = tonumber(value)
+            if idx and draft.tasks[idx] then
+                table.remove(draft.tasks, idx)
+                experiment_edited(state, true)
+            end
+        elseif action == "exp-check-add" then
+            local draft = ensure_experiment(state)
+            if #draft.checks < 16 then
+                local id, n = next_experiment_id(draft.checks, "check-", #draft.checks + 1)
+                table.insert(draft.checks, { id = id, label = "Check " .. tostring(n), command = "true", hidden = true })
+                experiment_edited(state, true)
+            end
+        elseif action == "exp-check-remove" then
+            local draft = ensure_experiment(state)
+            local idx = tonumber(value)
+            if idx and draft.checks[idx] then
+                table.remove(draft.checks, idx)
+                experiment_edited(state, true)
+            end
+        elseif action == "exp-check-toggle" then
+            local draft = ensure_experiment(state)
+            local idx = tonumber(value)
+            local check = idx and draft.checks[idx]
+            if check then
+                check.hidden = check.hidden == false
+                experiment_edited(state, false)
+            end
+        elseif action == "exp-exclusion-add" then
+            local draft = ensure_experiment(state)
+            if #draft.exclusions < 16 then
+                local n = #draft.exclusions + 1
+                local used = {}
+                for _, item in ipairs(draft.exclusions) do used[item] = true end
+                while used["Exclusion " .. tostring(n)] do n += 1 end
+                table.insert(draft.exclusions, "Exclusion " .. tostring(n))
+                experiment_edited(state, true)
+            end
+        elseif action == "exp-exclusion-remove" then
+            local draft = ensure_experiment(state)
+            local idx = tonumber(value)
+            if idx and draft.exclusions[idx] then
+                table.remove(draft.exclusions, idx)
+                experiment_edited(state, true)
+            end
+        elseif action == "exp-policy-requireChecksPass" then
+            local draft = ensure_experiment(state)
+            if type(draft.promotion) == "table" then
+                draft.promotion.requireChecksPass = not (draft.promotion.requireChecksPass == true)
+                experiment_edited(state, false)
+            end
+        elseif action == "exp-policy-requireBalancedPairs" then
+            local draft = ensure_experiment(state)
+            if type(draft.inconclusive) == "table" then
+                draft.inconclusive.requireBalancedPairs = not (draft.inconclusive.requireBalancedPairs == true)
+                experiment_edited(state, false)
+            end
+        elseif experiment_number_fields[action] then
+            local draft = ensure_experiment(state)
+            local spec = experiment_number_fields[action]
+            local section = draft[spec[1]]
+            if type(section) == "table" then
+                section[spec[2]] = parse_number(value)
+                experiment_edited(state, false)
+            end
+        elseif action == "exp-judge-model" then
+            local draft = ensure_experiment(state)
+            if type(draft.judge) == "table" and draft.judge.required == true then
+                draft.judge.model = value
+                experiment_edited(state, false)
+            end
+        elseif action == "exp-judge-rubric" then
+            local draft = ensure_experiment(state)
+            if type(draft.judge) == "table" and draft.judge.required == true then
+                draft.judge.rubric = value
+                experiment_edited(state, false)
+            end
+        elseif action:sub(1, 10) == "exp-field-" then
+            local field = action:sub(11)
+            local draft = ensure_experiment(state)
+            if field == "id" or field == "title" or field == "factor" or field == "baseCommit" then
+                draft[field] = value
+                experiment_edited(state, false)
+            elseif field == "replicates" then
+                draft.replicates = parse_number(value)
+                experiment_edited(state, false)
+            end
+        elseif action:sub(1, 13) == "exp-baseline-" then
+            local field = action:sub(14)
+            local draft = ensure_experiment(state)
+            if experiment_variant_fields[field] and type(draft.baseline) == "table" then
+                draft.baseline[field] = if field == "harness" or field == "policyRef"
+                    then (if value == "" then nil else value)
+                    else value
+                experiment_edited(state, false)
+            end
+        elseif action:match("^exp%-alt%-(%d+)%-(.+)$") then
+            local idx, field = action:match("^exp%-alt%-(%d+)%-(.+)$")
+            local draft = ensure_experiment(state)
+            local alt = draft.alternatives and draft.alternatives[tonumber(idx)]
+            if alt and experiment_variant_fields[field] then
+                alt[field] = if field == "harness" or field == "policyRef"
+                    then (if value == "" then nil else value)
+                    else value
+                experiment_edited(state, false)
+            end
+        elseif action:match("^exp%-task%-(%d+)%-(.+)$") then
+            local idx, field = action:match("^exp%-task%-(%d+)%-(.+)$")
+            local draft = ensure_experiment(state)
+            local task = draft.tasks and draft.tasks[tonumber(idx)]
+            if task and (field == "id" or field == "title" or field == "prompt" or field == "inputRef") then
+                task[field] = if field == "inputRef" and value == "" then nil else value
+                experiment_edited(state, false)
+            end
+        elseif action:match("^exp%-check%-(%d+)%-(.+)$") then
+            local idx, field = action:match("^exp%-check%-(%d+)%-(.+)$")
+            local draft = ensure_experiment(state)
+            local check = draft.checks and draft.checks[tonumber(idx)]
+            if check and (field == "id" or field == "label" or field == "command") then
+                check[field] = value
+                experiment_edited(state, false)
+            end
+        elseif action:match("^exp%-exclusion%-(%d+)$") then
+            local idx = tonumber(action:match("^exp%-exclusion%-(%d+)$"))
+            local draft = ensure_experiment(state)
+            if idx and draft.exclusions and draft.exclusions[idx] ~= nil then
+                draft.exclusions[idx] = value
+                experiment_edited(state, false)
+            end
+        elseif action == "view" and not state.preview and table.find({ "flow", "simulate", "models", "settings", "experiment" }, value) then
             local graph, source, revision = active_graph(state)
             if value ~= "simulate" or graph then
                 state.view = value
+                if value == "experiment" then
+                    if state.edit then state.edit.prompt = nil end
+                    ensure_experiment(state)
+                end
                 if state.edit then editor.apply(state.edit, { ev = "close-model-picker" }) end
                 if value == "models" then fetch_models(state, cx, false) end
                 if value == "simulate" then

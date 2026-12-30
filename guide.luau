@@ -73,4 +73,8 @@ merging. Otherwise never merge.
 
 At the end, report the result, the steps and models that ran, the retries used and what is
 still open.
+
+**Experiments.** Experiment manifests are exported separately from workflow files. Deterministic checks run
+before any optional independent judge, pairwise order is swapped and inversions count as ties, and external
+execution requires separate authorization in isolated environments.
 ]==]
