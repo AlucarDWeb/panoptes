@@ -14,6 +14,76 @@ local function order_graph(graph, nodes, outgoing)
     local declared = {}
     for i, step in ipairs(graph.steps) do declared[step.id] = i end
 
+    -- Group edges are virtual: they order branches side by side and connect them to the join,
+    -- without changing the stored workflow links.
+    local extra, group_out = {}, {}
+    if type(graph.groups) == "table" then
+        for _, group in ipairs(graph.groups) do
+            if type(group) == "table" and type(group.branches) == "table"
+                and nodes[group.entry] and nodes[group.join] then
+                local seq = 0
+                for _, branch in ipairs(group.branches) do
+                    if type(branch) == "table" and type(branch.steps) == "table" then
+                        local in_branch = {}
+                        for _, sid in ipairs(branch.steps) do in_branch[sid] = true end
+                        local start = branch.steps[1]
+                        if nodes[start] then
+                            seq += 1
+                            extra[#extra + 1] = {
+                                id = "~group:" .. tostring(group.id) .. ":start:" .. seq,
+                                from = group.entry, to = start, outcome = "always",
+                                synthetic = true, group_id = group.id, branch_id = branch.id, group_kind = "start",
+                            }
+                            group_out[group.entry] = true
+                        end
+                        for _, sid in ipairs(branch.steps) do
+                            if nodes[sid] then
+                                local has_internal_out = false
+                                for _, edge in ipairs(outgoing[sid] or {}) do
+                                    if in_branch[edge.to] then has_internal_out = true break end
+                                end
+                                if not has_internal_out then
+                                    seq += 1
+                                    extra[#extra + 1] = {
+                                        id = "~group:" .. tostring(group.id) .. ":join:" .. seq,
+                                        from = sid, to = group.join, outcome = "always",
+                                        synthetic = true, group_id = group.id, branch_id = branch.id, group_kind = "join",
+                                    }
+                                    group_out[sid] = true
+                                end
+                            end
+                        end
+                    end
+                end
+                if group.onIncompleteTo ~= nil and nodes[group.onIncompleteTo] then
+                    seq += 1
+                    extra[#extra + 1] = {
+                        id = "~group:" .. tostring(group.id) .. ":incomplete:" .. seq,
+                        from = group.entry, to = group.onIncompleteTo, outcome = "always",
+                        synthetic = true, group_id = group.id, group_kind = "incomplete",
+                    }
+                    group_out[group.entry] = true
+                end
+            end
+        end
+    end
+    local edges, out = graph.edges, outgoing
+    if #extra > 0 then
+        edges = {}
+        for i, edge in ipairs(graph.edges) do edges[i] = edge end
+        for i, edge in ipairs(extra) do edges[#edges + 1] = edge end
+        out = {}
+        for id, list in pairs(outgoing) do
+            local copy = {}
+            for i, edge in ipairs(list) do copy[i] = edge end
+            out[id] = copy
+        end
+        for _, edge in ipairs(extra) do
+            out[edge.from] = out[edge.from] or {}
+            out[edge.from][#out[edge.from] + 1] = edge
+        end
+    end
+
     -- 1. Reachability from entry (over all edges) + unbounded-first DFS so bounded retry/correction
     -- loops (maxRounds) never invert the forward execution order of the DAG.
     local reachable, rq = {}, {}
@@ -24,7 +94,7 @@ local function order_graph(graph, nodes, outgoing)
         while rh <= #rq do
             local cur = rq[rh]
             rh += 1
-            for _, edge in ipairs(outgoing[cur]) do
+            for _, edge in ipairs(out[cur]) do
                 if not reachable[edge.to] then
                     reachable[edge.to] = true
                     rq[#rq + 1] = edge.to
@@ -36,7 +106,7 @@ local function order_graph(graph, nodes, outgoing)
     local color, back_edge = {}, {}
     local function dfs(id, allow_bounded)
         color[id] = 1
-        for _, edge in ipairs(outgoing[id]) do
+        for _, edge in ipairs(out[id]) do
             if not allow_bounded and edge.maxRounds then continue end
             local to = edge.to
             if color[to] == 1 then
@@ -60,7 +130,7 @@ local function order_graph(graph, nodes, outgoing)
     -- 2. Longest-path topological rank on the reachable forward DAG (excluding bounded retry edges
     -- unless a target has no unbounded incoming path).
     local unbounded_in = {}
-    for _, edge in ipairs(graph.edges) do
+    for _, edge in ipairs(edges) do
         if not back_edge[edge.id] and not edge.maxRounds and nodes[edge.from] and nodes[edge.to]
             and reachable[edge.from] and reachable[edge.to] then
             unbounded_in[edge.to] = true
@@ -84,7 +154,7 @@ local function order_graph(graph, nodes, outgoing)
     -- Bounded edges come second, from the entry outwards: one that would close a loop goes back.
     for _, bounded in ipairs({ false, true }) do
         for _, id in ipairs(rq) do
-            for _, edge in ipairs(outgoing[id]) do
+            for _, edge in ipairs(out[id]) do
                 if back_edge[edge.id] or (edge.maxRounds ~= nil) ~= bounded then continue end
                 if bounded and (edge.to == graph.entry or unbounded_in[edge.to] or leads_to(edge.to, id, {})) then
                     back_edge[edge.id] = true
@@ -168,7 +238,7 @@ local function order_graph(graph, nodes, outgoing)
     local edge_dummies = {}
     local back_edges, skip_edges, self_loops = {}, {}, {}
     local edge_index = {}
-    for idx, edge in ipairs(graph.edges) do
+    for idx, edge in ipairs(edges) do
         edge_index[edge.id] = idx
         local a, b = rank[edge.from], rank[edge.to]
         if a and b then
@@ -220,7 +290,7 @@ local function order_graph(graph, nodes, outgoing)
         table.insert(parents[c], { key = p, bias = branch_bias(edge), order = edge_index[edge.id] or 0 })
         table.insert(children[p], { key = c, bias = 0, order = edge_index[edge.id] or 0 })
     end
-    for _, edge in ipairs(graph.edges) do
+    for _, edge in ipairs(edges) do
         local mode = edge_mode[edge.id]
         if mode == "direct" then
             link_keys("s:" .. edge.from, "s:" .. edge.to, edge)
@@ -276,6 +346,7 @@ local function order_graph(graph, nodes, outgoing)
         reachable = reachable, rank = rank, rows = rows, total_rows = total_rows,
         edge_mode = edge_mode, edge_dummies = edge_dummies, edge_index = edge_index,
         back_edges = back_edges, skip_edges = skip_edges, self_loops = self_loops,
+        extra_edges = extra, group_out = group_out,
     }
 end
 

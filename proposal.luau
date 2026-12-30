@@ -61,6 +61,56 @@ local function valid_skills(list)
     return out
 end
 
+local function snapshot_groups(graph)
+    if graph.version ~= 3 or type(graph.groups) ~= "table" or #graph.groups == 0 then return nil end
+    local out = {}
+    for _, group in ipairs(graph.groups) do
+        if type(group) == "table" then
+            local branches = {}
+            for _, branch in ipairs(type(group.branches) == "table" and group.branches or {}) do
+                if type(branch) == "table" then
+                    local steps = {}
+                    for _, sid in ipairs(type(branch.steps) == "table" and branch.steps or {}) do
+                        if graph_id(sid) then steps[#steps + 1] = sid end
+                    end
+                    if #steps == 0 then json.array(steps) end
+                    local output = if type(branch.output) == "string" and #branch.output >= 1 and #branch.output <= 120
+                        then branch.output else nil
+                    local scope = if type(branch.writeScope) == "string" and #branch.writeScope >= 1
+                        and #branch.writeScope <= 120 then branch.writeScope else nil
+                    branches[#branches + 1] = {
+                        id = if graph_id(branch.id) then branch.id else nil,
+                        steps = steps,
+                        output = output,
+                        writeScope = scope,
+                        required = if type(branch.required) == "boolean" then branch.required else nil,
+                    }
+                end
+            end
+            if #branches == 0 then json.array(branches) end
+            local exclusive
+            if type(group.exclusive) == "table" then
+                exclusive = {}
+                for _, resource in ipairs(group.exclusive) do
+                    if graph_id(resource) then exclusive[#exclusive + 1] = resource end
+                end
+                if #exclusive == 0 then json.array(exclusive) end
+            end
+            out[#out + 1] = {
+                id = if graph_id(group.id) then group.id else nil,
+                title = if single_line(group.title, 120) then group.title else nil,
+                entry = if graph_id(group.entry) then group.entry else nil,
+                join = if graph_id(group.join) then group.join else nil,
+                branches = branches,
+                exclusive = exclusive,
+                onIncompleteTo = if graph_id(group.onIncompleteTo) then group.onIncompleteTo else nil,
+            }
+        end
+    end
+    if #out == 0 then json.array(out) end
+    return out
+end
+
 function proposal.snapshot(draft, selected)
     local graph = draft.graph
     local steps, edges = table.create(#graph.steps), table.create(#graph.edges)
@@ -104,6 +154,8 @@ function proposal.snapshot(draft, selected)
         view.separateFamilies = if type(graph.separateFamilies) == "boolean" then graph.separateFamilies else nil
         view.maxReviewRounds = if valid_review_limit(graph.maxReviewRounds) then graph.maxReviewRounds else nil
         view.reviewExhaustedTo = if graph_id(graph.reviewExhaustedTo) then graph.reviewExhaustedTo else nil
+        local groups = snapshot_groups(graph)
+        if groups then view.groups = groups end
     end
     return {
         revision = draft.revision,
@@ -277,6 +329,16 @@ function proposal.build(graph, patch)
             if candidate.reviewExhaustedTo == op.step then
                 return nil, nil, "Change " .. i .. " cannot remove the shared review limit exit."
             end
+            for _, group in ipairs(type(candidate.groups) == "table" and candidate.groups or {}) do
+                if group.entry == op.step or group.join == op.step or group.onIncompleteTo == op.step then
+                    return nil, nil, "Change " .. i .. " cannot remove a step used by a parallel group."
+                end
+                for _, branch in ipairs(group.branches or {}) do
+                    if table.find(branch.steps or {}, op.step) then
+                        return nil, nil, "Change " .. i .. " cannot remove a step used by a parallel group."
+                    end
+                end
+            end
             local old = steps[op.step]
             table.remove(candidate.steps, index_of(candidate.steps, op.step))
             steps[op.step] = nil
@@ -303,6 +365,16 @@ function proposal.build(graph, patch)
             end
             if candidate.entry == op.step then candidate.entry = op.id end
             if candidate.reviewExhaustedTo == op.step then candidate.reviewExhaustedTo = op.id end
+            for _, group in ipairs(type(candidate.groups) == "table" and candidate.groups or {}) do
+                if group.entry == op.step then group.entry = op.id end
+                if group.join == op.step then group.join = op.id end
+                if group.onIncompleteTo == op.step then group.onIncompleteTo = op.id end
+                for _, branch in ipairs(group.branches or {}) do
+                    for bi, sid in ipairs(branch.steps or {}) do
+                        if sid == op.step then branch.steps[bi] = op.id end
+                    end
+                end
+            end
             changes[#changes + 1] = { label = op.step .. " · ID", before = op.step, after = op.id }
         elseif kind == "add_edge" then
             if #candidate.edges >= 96 then return nil, nil, "Change " .. i .. " exceeds the 96-link limit." end

@@ -122,6 +122,41 @@ local function code(text)
     return fence .. text .. fence
 end
 
+local function parallel_groups_section(graph)
+    local lines = { "", "**Parallel groups.**", "" }
+    for _, group in ipairs(graph.groups) do
+        lines[#lines + 1] = "- Group `" .. group.id .. "`"
+            .. (if group.title ~= nil then " (" .. group.title .. ")" else "")
+            .. ": entry `" .. group.entry .. "`, join `" .. group.join .. "`."
+            .. (if group.onIncompleteTo ~= nil
+                then " Incomplete branches go to `" .. group.onIncompleteTo .. "`." else "")
+        if type(group.exclusive) == "table" and #group.exclusive > 0 then
+            local names = {}
+            for _, resource in ipairs(group.exclusive) do names[#names + 1] = "`" .. resource .. "`" end
+            lines[#lines + 1] = "  Exclusive resources (serialized): " .. table.concat(names, ", ") .. "."
+        end
+        lines[#lines + 1] = "  Branches in declared delivery order:"
+        for i, branch in ipairs(group.branches) do
+            local steps = {}
+            for _, sid in ipairs(branch.steps) do steps[#steps + 1] = "`" .. sid .. "`" end
+            local parts = {
+                tostring(i) .. ". `" .. branch.id .. "` (steps: " .. table.concat(steps, ", ") .. ")",
+                "output `" .. branch.output .. "`",
+            }
+            if branch.writeScope ~= nil then parts[#parts + 1] = "writeScope `" .. branch.writeScope .. "`" end
+            if branch.required == false then parts[#parts + 1] = "optional" end
+            lines[#lines + 1] = "  " .. table.concat(parts, "; ") .. "."
+        end
+    end
+    lines[#lines + 1] = "- Runner contract: activation happens only through the group entry (never implicit). Start all"
+    lines[#lines + 1] = "  branches, wait for every branch, deduplicate repeated branch output, and deliver each branch once"
+    lines[#lines + 1] = "  in the declared order above. Never approve synthesis if a required branch fails, is cancelled or"
+    lines[#lines + 1] = "  is missing: take onIncompleteTo when set, otherwise stop with an incomplete join. All branches and"
+    lines[#lines + 1] = "  the join share one review-round budget (never multiplied per branch). All three harnesses (`omp`,"
+    lines[#lines + 1] = "  `pi`, `claude-code`) are supported for every step."
+    return table.concat(lines, "\n")
+end
+
 local function policy_section(graph)
     local lines = { "", "**Policy.**", "" }
     if graph.maxReviewRounds ~= nil then
@@ -142,6 +177,9 @@ local function policy_section(graph)
         if step.exit ~= nil then exits[#exits + 1] = "`" .. step.id .. "` (" .. step.exit .. ")" end
     end
     if #exits > 0 then lines[#lines + 1] = "  Exits: " .. table.concat(exits, ", ") .. "." end
+    if type(graph.groups) == "table" and #graph.groups > 0 then
+        lines[#lines + 1] = parallel_groups_section(graph)
+    end
     lines[#lines + 1] = ""
     lines[#lines + 1] = "Static checks do not replace verifying the actual HEAD commit before merging."
     lines[#lines + 1] = ""

@@ -210,6 +210,49 @@ local function settings_view(parent, graph, nodes, outgoing, routes, o)
         button(upgrade, "upgrade-v3", "Upgrade draft to v3", "upgrade-v3", nil, o.disabled)
     end
 
+    if graph.version == 3 and type(graph.groups) == "table" and #graph.groups > 0 then
+        local card = el(page, "parallel-groups", "section", { class = "pa-card pa-parallel-groups" })
+        el(card, "heading", "h3", { text = "Parallel groups" })
+        for _, group in ipairs(graph.groups) do
+            local box = el(card, "g-" .. short_key(tostring(group.id)), "div", {
+                class = "pa-group-summary", ["data-pa-group"] = tostring(group.id),
+            })
+            local entry = nodes[group.entry]
+            local join = nodes[group.join]
+            el(box, "title", "strong", {
+                text = "Group " .. tostring(group.id) .. (if group.title ~= nil then " · " .. group.title else ""),
+            })
+            el(box, "entry", "p", {
+                class = "pa-muted",
+                text = "Entry: " .. (if entry then step_name(entry) .. " (" .. entry.id .. ")" else tostring(group.entry)),
+            })
+            for _, branch in ipairs(type(group.branches) == "table" and group.branches or {}) do
+                local parts = {
+                    "Branch " .. tostring(branch.id), "steps " .. table.concat(branch.steps or {}, ", "),
+                    "output " .. tostring(branch.output),
+                }
+                if branch.writeScope ~= nil then parts[#parts + 1] = "writeScope " .. tostring(branch.writeScope) end
+                if branch.required == false then parts[#parts + 1] = "optional" end
+                el(box, "b-" .. short_key(tostring(branch.id)), "p", { class = "pa-muted", text = table.concat(parts, " · ") })
+            end
+            local locks = if type(group.exclusive) == "table" and #group.exclusive > 0
+                then table.concat(group.exclusive, ", ") else "none"
+            el(box, "exclusive", "p", { class = "pa-muted", text = "Exclusive resources: " .. locks })
+            el(box, "join", "p", {
+                class = "pa-muted",
+                text = "Join: " .. (if join then step_name(join) .. " (" .. join.id .. ")" else tostring(group.join)),
+            })
+            if group.onIncompleteTo ~= nil then
+                local target = nodes[group.onIncompleteTo]
+                el(box, "incomplete", "p", {
+                    class = "pa-muted",
+                    text = "On incomplete: " .. (if target then step_name(target) .. " (" .. target.id .. ")"
+                        else tostring(group.onIncompleteTo)),
+                })
+            end
+        end
+    end
+
     policy_card(page, "separation", "Self-review protection", graph.separateAuthors,
         "Block saving if any path lets a model review code it authored as a Builder.", o)
     local auto_hint = if graph.version == 3

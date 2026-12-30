@@ -60,6 +60,13 @@ Never choose another model yourself.
 `approved` exit allows merging, and only after a review passed following the last code change;
 `open` and `blocked` exits never allow merging.
 
+**Parallel groups.** Start a group only through its entry step: start every branch, each writing only
+its own `output` folder and staying inside its `writeScope`, and serialize steps on `exclusive` resources.
+Wait for all branches, ignore duplicate deliveries, and deliver each branch once in the declared order.
+If a required branch fails, is cancelled or is missing, never approve synthesis: take `onIncompleteTo`
+when set, otherwise stop with an incomplete join. The join and every later step see all authors and
+families from every branch, the highest complexity, and one shared review-round budget.
+
 **Merging.** Merge a pull request only with `autoMerge: true`, after the review and every check
 passed on its latest commit. Static checks never replace verifying the actual HEAD commit before
 merging. Otherwise never merge.

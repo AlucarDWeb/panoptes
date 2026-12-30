@@ -30,6 +30,10 @@ local function flow_svg(layout)
         )
         out[#out + 1] = '<polygon class="pa-flow-arrow pa-arrow-' .. outcome .. '" points="' .. item.arrow .. '"/>'
     end
+    for _, item in ipairs(layout.group_paths or {}) do
+        out[#out + 1] = '<path class="pa-flow-group-line pa-group-' .. tostring(item.group_kind or "start")
+            .. '" d="' .. item.d .. '" fill="none"/>'
+    end
     out[#out + 1] = "</svg>"
     return table.concat(out)
 end
@@ -159,7 +163,27 @@ local function edge_canvas_items(layout, selected, nodes, selectable, sim)
     return items
 end
 
-local function node(slot, step, lines, graph, selected, selectable, disabled, has_outgoing, reachable, select_action, sim)
+local function group_badges(graph)
+    local branch_of, joins, entries = {}, {}, {}
+    if type(graph.groups) == "table" then
+        for _, group in ipairs(graph.groups) do
+            if type(group) == "table" then
+                if type(group.entry) == "string" then entries[group.entry] = true end
+                if type(group.join) == "string" then joins[group.join] = true end
+                for _, branch in ipairs(type(group.branches) == "table" and group.branches or {}) do
+                    if type(branch) == "table" and type(branch.id) == "string" then
+                        for _, sid in ipairs(type(branch.steps) == "table" and branch.steps or {}) do
+                            branch_of[sid] = branch.id
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return branch_of, joins, entries
+end
+
+local function node(slot, step, lines, graph, selected, selectable, disabled, has_outgoing, reachable, select_action, sim, badges)
     local preset = roles.of(step)
     local classes = "pa-flow-node pa-map-step pa-kind-" .. step.kind .. " pa-role-" .. preset.id
     if graph.entry == step.id then classes ..= " pa-node-entry" end
@@ -190,6 +214,19 @@ local function node(slot, step, lines, graph, selected, selectable, disabled, ha
     el(head, "role", "span", { class = "pa-node-role", text = preset.label })
     if graph.entry == step.id then
         el(head, "entry", "span", { class = "pa-node-pill pa-node-pill-entry", text = "Start" })
+    end
+    if badges then
+        if badges.branch_of[step.id] then
+            el(head, "branch", "span", {
+                class = "pa-node-pill pa-node-pill-branch", text = "Branch: " .. badges.branch_of[step.id],
+            })
+        end
+        if badges.joins[step.id] then
+            el(head, "join", "span", { class = "pa-node-pill pa-node-pill-join", text = "Join" })
+        end
+        if badges.entries[step.id] then
+            el(head, "group", "span", { class = "pa-node-pill pa-node-pill-group", text = "Group" })
+        end
     end
     if not has_outgoing then
         local exit = step.exit
@@ -295,6 +332,8 @@ local function map(parent, graph, nodes, outgoing, layout, selected, action, dis
     el(canvas, "labels", "div", label_props)
 
     local grid = el(canvas, "grid", "div", { class = "pa-flow-grid", role = "group", ["aria-label"] = "Workflow steps" })
+    local branch_of, joins, entries = group_badges(graph)
+    local badges = { branch_of = branch_of, joins = joins, entries = entries }
     for _, step in ipairs(graph.steps) do
         local slot_box = layout.slots[step.id]
         if slot_box then
@@ -304,8 +343,9 @@ local function map(parent, graph, nodes, outgoing, layout, selected, action, dis
             })
             local reachable = layout.reachable[step.id] == true
                 or (graph.maxReviewRounds ~= nil and graph.reviewExhaustedTo == step.id)
-            node(slot, step, slot_box.lines, graph, selected, selectable, disabled, #outgoing[step.id] > 0,
-                reachable, action, sim)
+            node(slot, step, slot_box.lines, graph, selected, selectable, disabled,
+                #outgoing[step.id] > 0 or (layout.group_out and layout.group_out[step.id] == true),
+                reachable, action, sim, badges)
         end
     end
 end

@@ -27,6 +27,14 @@ function editor.new(graph, slug, opts)
     local ids = {}
     for _, step in ipairs(graph.steps) do ids[step.id] = true end
     for _, edge in ipairs(graph.edges) do ids[edge.id] = true end
+    for _, group in ipairs(type(graph.groups) == "table" and graph.groups or {}) do
+        if type(group) == "table" then
+            if type(group.id) == "string" then ids[group.id] = true end
+            for _, branch in ipairs(type(group.branches) == "table" and group.branches or {}) do
+                if type(branch) == "table" and type(branch.id) == "string" then ids[branch.id] = true end
+            end
+        end
+    end
     opts = opts or {}
     local selected = opts.selected
     if not (selected and ids[selected]) then selected = graph.entry end
@@ -123,6 +131,11 @@ function editor.commit_id(draft)
     end
     if not workflow.valid_id(new) then return false, "Use lowercase letters, digits and dashes for the ID (max 64)." end
     if index(graph.steps, new) or index(graph.edges, new) then return false, "Another step or link already uses the ID " .. new .. "." end
+    for _, group in ipairs(type(graph.groups) == "table" and graph.groups or {}) do
+        if type(group) == "table" and group.id == new then
+            return false, "A parallel group already uses the ID " .. new .. "."
+        end
+    end
     local si, ei = index(graph.steps, old), index(graph.edges, old)
     if si then
         graph.steps[si].id = new
@@ -132,6 +145,18 @@ function editor.commit_id(draft)
         end
         if graph.entry == old then graph.entry = new end
         if graph.reviewExhaustedTo == old then graph.reviewExhaustedTo = new end
+        for _, group in ipairs(type(graph.groups) == "table" and graph.groups or {}) do
+            if type(group) == "table" then
+                if group.entry == old then group.entry = new end
+                if group.join == old then group.join = new end
+                if group.onIncompleteTo == old then group.onIncompleteTo = new end
+                for _, branch in ipairs(type(group.branches) == "table" and group.branches or {}) do
+                    for i, sid in ipairs(type(branch.steps) == "table" and branch.steps or {}) do
+                        if sid == old then branch.steps[i] = new end
+                    end
+                end
+            end
+        end
         for _, slot in ipairs({ "", "/backup" }) do
             if draft.model_picker == "role:" .. old .. slot then draft.model_picker = "role:" .. new .. slot end
         end
@@ -608,47 +633,137 @@ function editor.sim_replay_witness(session, graph)
     if not state then return false, init_err end
     local history = { { state = state, transition = nil } }
     local transitions = sim.transitions(state)
-    for i = 2, #rows do
-        local row = rows[i]
-        local dest = sim_find_step(graph, row.step_id)
-        local use_backup = sim_replay_backup(dest, author_needed, review_needed, witness)
-        local chosen
+    local function find_transition(predicate)
         for _, transition in ipairs(transitions) do
-            local reason = transition.reason
-            if not transition.blocked and reason
-                and reason.edge_id == row.edge_id
-                and reason.to_step == row.step_id
-                and (reason.exhausted_on or nil) == (row.exhausted_on or nil)
-                and (row.exhausted_scope == nil or reason.exhausted_scope == row.exhausted_scope)
-                and (row.outcome == nil or transition.edge_outcome == row.outcome or reason.outcome == row.outcome)
-                and (row.effective_grade == nil or transition.grade == row.effective_grade)
-                and (row.matched_grade == nil or reason.matched_grade == row.matched_grade)
-                and transition.use_backup == use_backup then
-                chosen = transition
-                break
-            end
+            if not transition.blocked and predicate(transition) then return transition end
         end
-        if not chosen then return false, "The problem path no longer matches this graph." end
+    end
+    local function apply_transition(chosen)
         local next_state, step_err = sim.step(state, chosen)
-        if not next_state then return false, step_err end
+        if not next_state then return step_err end
         history[#history + 1] = { state = next_state, transition = chosen }
         state = next_state
         transitions = sim.transitions(state)
+        return nil
     end
-    if witness.kind == "missing_grade" then
-        local chosen
-        for _, transition in ipairs(transitions) do
-            if transition.blocked and transition.grade == witness.grade
-                and (witness.error == nil or transition.error == witness.error) then
-                chosen = transition
-                break
+    local function branch_spec_steps(group_id, branch_id)
+        for _, group in ipairs(type(graph.groups) == "table" and graph.groups or {}) do
+            if type(group) == "table" and group.id == group_id then
+                for _, branch in ipairs(type(group.branches) == "table" and group.branches or {}) do
+                    if type(branch) == "table" and branch.id == branch_id then return branch.steps or {} end
+                end
             end
         end
-        if not chosen then return false, "The missing complexity no longer matches this graph." end
-        local stopped, step_err = sim.step(state, chosen)
-        if not stopped then return false, step_err end
-        history[#history + 1] = { state = stopped, transition = chosen }
-        transitions = sim.transitions(stopped)
+        return {}
+    end
+    local function branch_wants_backup(row)
+        local steps_list = row.branch_steps
+        if (type(steps_list) ~= "table" or #steps_list == 0) and row.group_id and row.branch_id then
+            steps_list = branch_spec_steps(row.group_id, row.branch_id)
+        end
+        for _, sid in ipairs(steps_list or {}) do
+            local stp = sim_find_step(graph, sid)
+            if sim_replay_backup(stp, author_needed, review_needed, witness) then return true end
+        end
+        return false
+    end
+    local function branch_complete_transition(branch_id, status, want_backup)
+        local function match(backup)
+            return find_transition(function(t)
+                return t.action == "branch_complete" and t.branch_id == branch_id
+                    and t.branch_status == status and t.use_backup == backup
+            end)
+        end
+        local chosen = match(want_backup)
+        if not chosen and want_backup then chosen = match(false) end
+        return chosen
+    end
+    local replayed_internal = {}
+    for i = 2, #rows do
+        local row = rows[i]
+        if row.group_branch then
+            if state.group == nil then
+                local start = find_transition(function(t) return t.action == "group_start" end)
+                if not start then return false, "The problem path no longer matches this graph." end
+                local step_err = apply_transition(start)
+                if step_err then return false, step_err end
+            end
+            local status = row.branch_status or "ok"
+            local want_backup = branch_wants_backup(row)
+            local chosen = branch_complete_transition(row.branch_id, status, want_backup)
+            if not chosen then return false, "The problem path no longer matches this graph." end
+            local step_err = apply_transition(chosen)
+            if step_err then return false, step_err end
+        elseif row.group_id ~= nil and row.branch_id ~= nil and not row.group_join then
+            if state.group == nil then
+                local start = find_transition(function(t) return t.action == "group_start" end)
+                if not start then return false, "The problem path no longer matches this graph." end
+                local step_err = apply_transition(start)
+                if step_err then return false, step_err end
+            end
+            local key = tostring(row.group_id) .. "\0" .. tostring(row.branch_id)
+            if not replayed_internal[key] then
+                local want_backup = branch_wants_backup(row)
+                local chosen = branch_complete_transition(row.branch_id, "ok", want_backup)
+                if not chosen then return false, "The problem path no longer matches this graph." end
+                local step_err = apply_transition(chosen)
+                if step_err then return false, step_err end
+                replayed_internal[key] = true
+            end
+        elseif row.group_join then
+            local dest = sim_find_step(graph, row.step_id)
+            local want_backup = sim_replay_backup(dest, author_needed, review_needed, witness)
+            local function join_match(backup)
+                return find_transition(function(t)
+                    return t.action == "group_join" and t.use_backup == backup
+                end)
+            end
+            local chosen = join_match(want_backup)
+            if not chosen and want_backup then chosen = join_match(false) end
+            if not chosen then return false, "The problem path no longer matches this graph." end
+            local step_err = apply_transition(chosen)
+            if step_err then return false, step_err end
+        else
+            local dest = sim_find_step(graph, row.step_id)
+            local use_backup = sim_replay_backup(dest, author_needed, review_needed, witness)
+            local chosen
+            for _, transition in ipairs(transitions) do
+                local reason = transition.reason
+                if not transition.blocked and reason
+                    and reason.edge_id == row.edge_id
+                    and reason.to_step == row.step_id
+                    and (reason.exhausted_on or nil) == (row.exhausted_on or nil)
+                    and (row.exhausted_scope == nil or reason.exhausted_scope == row.exhausted_scope)
+                    and (row.outcome == nil or transition.edge_outcome == row.outcome or reason.outcome == row.outcome)
+                    and (row.effective_grade == nil or transition.grade == row.effective_grade)
+                    and (row.matched_grade == nil or reason.matched_grade == row.matched_grade)
+                    and transition.use_backup == use_backup then
+                    chosen = transition
+                    break
+                end
+            end
+            if not chosen then return false, "The problem path no longer matches this graph." end
+            local step_err = apply_transition(chosen)
+            if step_err then return false, step_err end
+        end
+    end
+    if witness.kind == "missing_grade" then
+        if not (state.stop_reason == "missing_grade"
+            and (witness.error == nil or state.error == witness.error)) then
+            local chosen
+            for _, transition in ipairs(transitions) do
+                if transition.blocked and transition.grade == witness.grade
+                    and (witness.error == nil or transition.error == witness.error) then
+                    chosen = transition
+                    break
+                end
+            end
+            if not chosen then return false, "The missing complexity no longer matches this graph." end
+            local stopped, step_err = sim.step(state, chosen)
+            if not stopped then return false, step_err end
+            history[#history + 1] = { state = stopped, transition = chosen }
+            transitions = sim.transitions(stopped)
+        end
     elseif witness.kind == "self_review" then
         if state.stop_reason ~= "self_review" then
             return false, "The problem path did not reach a self-review."
@@ -658,7 +773,9 @@ function editor.sim_replay_witness(session, graph)
             return false, "The problem path did not reach a same-family review."
         end
     elseif witness.kind == "unapproved_exit" then
-        if state.stop_reason ~= "unapproved_exit"
+        local incomplete = state.stop_reason == "incomplete_join"
+            and (witness.step_id == nil or state.step.id == witness.step_id)
+        if (state.stop_reason ~= "unapproved_exit" and not incomplete)
             or (witness.step_id ~= nil and state.step.id ~= witness.step_id) then
             return false, "The problem path did not reach an unapproved exit."
         end
@@ -688,6 +805,22 @@ function editor.sim_valid(sim)
             or type(state.authors) ~= "table" or type(state.rounds) ~= "table"
             or type(state.visited) ~= "table" then
             return false
+        end
+        if state.group ~= nil then
+            local group = state.group
+            if type(group) ~= "table" or type(group.id) ~= "string" or group.id == ""
+                or type(group.entry) ~= "string" or group.entry == ""
+                or type(group.join) ~= "string" or group.join == ""
+                or type(group.order) ~= "table" or type(group.branches) ~= "table"
+                or type(group.arrival_order) ~= "table" then
+                return false
+            end
+            for _, bid in ipairs(group.order) do
+                local branch = group.branches[bid]
+                if type(branch) ~= "table" or type(branch.status) ~= "string" or branch.status == "" then
+                    return false
+                end
+            end
         end
     end
     return true
