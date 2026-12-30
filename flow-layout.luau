@@ -575,6 +575,39 @@ local function layout_graph(graph, nodes, outgoing)
         }
     end
 
+    local group_paths = {}
+    for _, edge in ipairs(order.extra_edges or {}) do
+        local a, b = boxes[edge.from], boxes[edge.to]
+        if a and b then
+            local sx, sy = a.cx, a.bottom
+            local ex, ey = b.cx, b.top - 1
+            local d
+            local mode = edge_mode[edge.id]
+            if mode == "threaded" and edge_dummies[edge.id] then
+                local pts = { { x = sx, y = sy } }
+                for _, item in ipairs(edge_dummies[edge.id]) do
+                    local way = waypoints[item.key]
+                    pts[#pts + 1] = { x = way.x, y = way.top }
+                    pts[#pts + 1] = { x = way.x, y = way.bottom }
+                end
+                pts[#pts + 1] = { x = ex, y = ey - 2 }
+                d = cubic_chain(pts)
+            elseif ey >= sy then
+                local my = (sy + ey) * 0.5
+                d = string.format("M %.1f %.1f C %.1f %.1f %.1f %.1f %.1f %.1f",
+                    sx, sy, sx, my, ex, my, ex, ey - 2)
+            else
+                d = string.format("M %.1f %.1f C %.1f %.1f %.1f %.1f %.1f %.1f",
+                    sx, sy, sx, sy + 42, ex, ey - 42, ex, ey - 2)
+            end
+            group_paths[#group_paths + 1] = {
+                edge = edge, d = d, sx = sx, sy = sy, ex = ex, ey = ey,
+                group_id = edge.group_id, group_kind = edge.group_kind,
+                from = edge.from, to = edge.to,
+            }
+        end
+    end
+
     return {
         rows = total_rows,
         cols = cols,
@@ -585,6 +618,8 @@ local function layout_graph(graph, nodes, outgoing)
         slots = card_slots,
         reachable = reachable,
         paths = paths,
+        group_paths = group_paths,
+        group_out = order.group_out or {},
     }
 end
 

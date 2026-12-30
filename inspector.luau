@@ -661,6 +661,36 @@ local function sim_reason_text(frame)
     end
     local transition = frame.transition
     local reason = transition.reason or {}
+    local action = reason.action or transition.action
+    if action == "group_start" then
+        local names = {}
+        for _, branch in ipairs(reason.branches or {}) do names[#names + 1] = branch.id end
+        local parts = { "Start group " .. tostring(reason.group_id), "branches " .. table.concat(names, ", ") }
+        if reason.exclusive and #reason.exclusive > 0 then
+            parts[#parts + 1] = "exclusive " .. table.concat(reason.exclusive, ", ")
+        end
+        if reason.on_incomplete_to then parts[#parts + 1] = "incomplete → " .. tostring(reason.on_incomplete_to) end
+        if reason.hypothetical or transition.hypothetical then parts[#parts + 1] = "Hypothetical" end
+        return table.concat(parts, " · ")
+    elseif action == "branch_complete" then
+        local parts = { "Branch " .. tostring(reason.branch_id) .. " · " .. tostring(reason.branch_status or "ok") }
+        if reason.duplicate_ignored then parts[#parts + 1] = "Duplicate delivery ignored" end
+        if reason.output then parts[#parts + 1] = "output " .. tostring(reason.output) end
+        if transition.use_backup or reason.use_backup then parts[#parts + 1] = "Backup model" end
+        if reason.hypothetical or transition.hypothetical then parts[#parts + 1] = "Hypothetical" end
+        return table.concat(parts, " · ")
+    elseif action == "group_join" then
+        local parts = { "Join group " .. tostring(reason.group_id) }
+        if reason.delivered then
+            parts[#parts + 1] = "delivered " .. (if #reason.delivered > 0 then table.concat(reason.delivered, ", ") else "none")
+        end
+        if reason.incomplete_branches and #reason.incomplete_branches > 0 then
+            parts[#parts + 1] = "missing " .. table.concat(reason.incomplete_branches, ", ")
+        end
+        if transition.use_backup or reason.use_backup then parts[#parts + 1] = "Backup model" end
+        if reason.hypothetical or transition.hypothetical then parts[#parts + 1] = "Hypothetical" end
+        return table.concat(parts, " · ")
+    end
     local parts = {}
     local outcome_key = reason.outcome or transition.outcome or "always"
     if reason.blocked then
@@ -830,6 +860,46 @@ local function sim_panel(parent, graph, nodes, o)
 
         el(panel, "rule", "p", { class = "pa-sim-rule", text = sim_reason_text(frame) })
 
+        if type(state.group) == "table" then
+            local group = state.group
+            local box = el(panel, "group", "div", { class = "pa-sim-group" })
+            el(box, "heading", "div", { class = "pa-kicker", text = "Parallel group " .. tostring(group.id) })
+            local locks = if type(group.exclusive) == "table" and #group.exclusive > 0
+                then table.concat(group.exclusive, ", ") else "none"
+            el(box, "locks", "span", { class = "pa-sim-group-locks", text = "Exclusive locks: " .. locks })
+            local declared = if type(group.order) == "table" then table.concat(group.order, " → ") else ""
+            local arrivals = if type(group.arrival_order) == "table" and #group.arrival_order > 0
+                then table.concat(group.arrival_order, " → ") else "none yet"
+            el(box, "order", "span", { class = "pa-sim-group-order", text = "Declared order: " .. declared })
+            el(box, "arrivals", "span", { class = "pa-sim-group-arrivals", text = "Arrival order: " .. arrivals })
+            local list = el(box, "branches", "ul", { class = "pa-sim-group-branches" })
+            local duplicate = false
+            for _, bid in ipairs(type(group.order) == "table" and group.order or {}) do
+                local branch = type(group.branches) == "table" and group.branches[bid] or nil
+                if branch then
+                    local parts = {
+                        tostring(bid), tostring(branch.status or "pending"),
+                        "output " .. tostring(branch.output or ""),
+                    }
+                    if branch.write_scope then parts[#parts + 1] = "writeScope " .. tostring(branch.write_scope) end
+                    parts[#parts + 1] = "deliveries " .. tostring(branch.deliveries or 0)
+                    if branch.required == false then parts[#parts + 1] = "optional" end
+                    if branch.use_backup then parts[#parts + 1] = "backup" end
+                    if branch.duplicate_ignored then
+                        duplicate = true
+                        parts[#parts + 1] = "Duplicate output ignored"
+                    end
+                    el(list, short_key(bid), "li", { text = table.concat(parts, " · ") })
+                end
+            end
+            if duplicate then
+                el(box, "duplicate", "span", {
+                    class = "pa-sim-badge pa-sim-badge-blocked pa-sim-group-duplicate",
+                    text = "Duplicate output ignored",
+                })
+            end
+        end
+
         if state.stop_reason ~= nil then
             local stop_text
             if state.stop_reason == "end" then
@@ -848,6 +918,8 @@ local function sim_panel(parent, graph, nodes, o)
                 stop_text = "Stopped: " .. tostring(state.error or "model family cannot be determined")
             elseif state.stop_reason == "repeated_state" then
                 stop_text = "Paused: state repeated (no automatic loop)"
+            elseif state.stop_reason == "incomplete_join" then
+                stop_text = "Stopped: incomplete_join — " .. tostring(state.error or "missing required branch result")
             else
                 stop_text = "Stopped: " .. tostring(state.stop_reason)
             end
@@ -909,14 +981,22 @@ local function sim_panel(parent, graph, nodes, o)
         end
         for idx, transition in ipairs(transitions) do
             local reason = transition.reason or {}
+            local action = reason.action or transition.action
             local item = el(trans_box, "t-" .. idx, "button", {
                 class = "pa-button pa-sim-transition",
                 ["data-pa-sim-transition"] = tostring(idx),
+                ["data-pa-sim-action"] = action,
+                ["data-pa-branch"] = transition.branch_id,
+                ["data-pa-branch-status"] = transition.branch_status,
                 disabled = if sim.stale or o.disabled then "" else nil,
                 on = { click = dispatch("sim-step", tostring(idx)) },
             })
             local outcome_key = reason.outcome or transition.outcome or "always"
-            local outcome_label = outcomes[outcome_key] or outcomes[transition.outcome] or tostring(outcome_key)
+            local outcome_label
+            if action == "group_start" then outcome_label = "Start group"
+            elseif action == "branch_complete" then outcome_label = "Branch"
+            elseif action == "group_join" then outcome_label = "Join"
+            else outcome_label = outcomes[outcome_key] or outcomes[transition.outcome] or tostring(outcome_key) end
             local row_top = el(item, "top", "span", { class = "pa-sim-transition-top" })
             el(row_top, "outcome", "strong", { class = "pa-sim-outcome pa-out-" .. outcome_key, text = outcome_label })
             if transition.grade then
@@ -927,7 +1007,21 @@ local function sim_panel(parent, graph, nodes, o)
                 el(row_top, "grade", "span", { class = "pa-pill", text = grade_text })
             end
             local dest_row = el(item, "dest", "span", { class = "pa-sim-transition-dest" })
-            if reason.blocked then
+            if action == "group_start" then
+                el(dest_row, "arrow", "span", { text = "→", ["aria-hidden"] = "true" })
+                el(dest_row, "name", "strong", { text = "Group " .. tostring(reason.group_id) })
+                local names = {}
+                for _, branch in ipairs(reason.branches or {}) do names[#names + 1] = branch.id end
+                el(dest_row, "branches", "span", { class = "pa-kicker", text = table.concat(names, ", ") })
+            elseif action == "branch_complete" then
+                el(dest_row, "arrow", "span", { text = "→", ["aria-hidden"] = "true" })
+                el(dest_row, "name", "strong", {
+                    text = "Branch " .. tostring(reason.branch_id) .. " · " .. tostring(reason.branch_status or "ok"),
+                })
+                if reason.output then
+                    el(dest_row, "output", "span", { class = "pa-model-selector", text = "output " .. tostring(reason.output) })
+                end
+            elseif reason.blocked then
                 el(dest_row, "arrow", "span", { text = "✕", ["aria-hidden"] = "true" })
                 el(dest_row, "name", "strong", { text = "Blocked" })
             else
@@ -955,6 +1049,15 @@ local function sim_panel(parent, graph, nodes, o)
                         retry_text = tostring(rounds.remaining) .. "/" .. tostring(rounds.limit) .. " left"
                     end
                 end
+            end
+            if action == "group_start" and reason.exclusive and #reason.exclusive > 0 then
+                el(row_meta, "locks", "span", { class = "pa-kicker", text = "exclusive " .. table.concat(reason.exclusive, ", ") })
+            end
+            if action == "group_join" and reason.delivered then
+                el(row_meta, "delivered", "span", {
+                    class = "pa-kicker",
+                    text = "delivered " .. (if #reason.delivered > 0 then table.concat(reason.delivered, ", ") else "none"),
+                })
             end
             if retry_text then el(row_meta, "retries", "span", { class = "pa-kicker", text = retry_text }) end
             if reason.exhausted_scope == "global" or (rounds and rounds.exhausted_scope == "global") then
