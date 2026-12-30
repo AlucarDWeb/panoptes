@@ -125,7 +125,7 @@ end
 -- Starting points for a new workflow, shown until its steps or links are edited.
 local function template_strip(parent, graph, o)
     local strip = el(parent, "templates", "div", { class = "pa-template-strip" })
-    local row = el(strip, "row", "div", { class = "pa-template-row", role = "group", ["aria-label"] = "Start from" })
+    local row = el(strip, "row", "div", { class = "pa-template-row pa-template-choices", role = "group", ["aria-label"] = "Start from" })
     el(row, "label", "span", { class = "pa-kicker", text = "Start from" })
     local current
     for _, template in ipairs(o.draft.templates) do
@@ -142,9 +142,10 @@ local function template_strip(parent, graph, o)
         if step.kind ~= "task" and not step.model then missing += 1 end
     end
     local summary = if current then current.summary else ""
+    local count = if missing == 1 then "1 model" else tostring(missing) .. " models"
     el(strip, "summary", "p", {
         class = "pa-muted", role = "status",
-        text = summary .. (if missing > 0 then " Choose " .. missing .. " models in Models before saving." else ""),
+        text = summary .. (if missing > 0 then " Choose " .. count .. " in Models before saving." else ""),
     })
 end
 
