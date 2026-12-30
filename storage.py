@@ -24,6 +24,12 @@ DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW
 READ_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 MAX_SKILL = 128 * 1024
 MAX_SVG = 2 * 1024 * 1024
+MAX_EXPERIMENT_FILE = 512 * 1024
+MAX_EXPERIMENT_TOTAL = 2 * 1024 * 1024
+EXPERIMENT_FILES = frozenset({
+    "manifest.json", "candidate-package.json", "reserved-checks.json", "evaluator-key.json", "judge-package.json",
+})
+WRITE_EXPERIMENT = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 GIT_BUDGET = 8.0
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 ZERO_OID_RE = re.compile(r"0{40}|0{64}")
@@ -57,17 +63,23 @@ def absolute_parts(path):
 @contextlib.contextmanager
 def directory(parts, parent=None, *, create=False):
     fd = os.open("/", DIRECTORY) if parent is None else os.dup(parent)
+    def open_child(part):
+        try:
+            return os.open(part, DIRECTORY, dir_fd=fd)
+        except OSError as err:
+            if err.errno in (errno.ENOTDIR, errno.ELOOP):
+                raise Refused(f"Cannot use '{part}': it is not a plain folder (links are not followed).") from None
+            raise
     try:
         for part in parts:
-            if create:
+            try:
+                child = open_child(part)
+            except FileNotFoundError:
+                if not create:
+                    raise
                 with contextlib.suppress(FileExistsError):
                     os.mkdir(part, dir_fd=fd)
-            try:
-                child = os.open(part, DIRECTORY, dir_fd=fd)
-            except OSError as err:
-                if err.errno in (errno.ENOTDIR, errno.ELOOP):
-                    raise Refused(f"Cannot use '{part}': it is not a plain folder (links are not followed).") from None
-                raise
+                child = open_child(part)
             os.close(fd)
             fd = child
         yield fd
@@ -757,12 +769,69 @@ def export_svg(request):
     raise Refused(f"Too many exports of {slug} in {folder}.")
 
 
+def write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def export_experiment(request):
+    """Write a new experiment bundle outside the repository; never replace a folder or follow links."""
+    slug, files = request.get("slug"), request.get("files")
+    if not valid_slug(slug):
+        raise Refused("Invalid experiment name.")
+    if not isinstance(files, dict) or not files:
+        raise Refused("The experiment bundle has no files.")
+    encoded, total = {}, 0
+    for name, text in files.items():
+        if name not in EXPERIMENT_FILES:
+            raise Refused(f"Unexpected experiment file '{name}'.")
+        if not isinstance(text, str):
+            raise Refused(f"Experiment file '{name}' must be text.")
+        try:
+            data = text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise Refused(f"Experiment file '{name}' is not valid UTF-8.") from None
+        if len(data) > MAX_EXPERIMENT_FILE:
+            raise Refused(f"Experiment file '{name}' is too big (max 512 KiB).")
+        total += len(data)
+        if total > MAX_EXPERIMENT_TOTAL:
+            raise Refused("The experiment bundle is too big (max 2 MiB).")
+        encoded[name] = data
+    folder = downloads_folder()
+    with directory(absolute_parts(folder), create=True) as parent:
+        for n in range(1, 1000):
+            base = "panoptes-experiment-" + slug + ("" if n == 1 else f"-{n}")
+            try:
+                os.mkdir(base, 0o700, dir_fd=parent)
+            except FileExistsError:
+                continue
+            try:
+                with opened(base, DIRECTORY, parent) as bundle:
+                    for filename in sorted(encoded):
+                        with opened(filename, WRITE_EXPERIMENT, bundle, 0o600) as fd:
+                            write_all(fd, encoded[filename])
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    with opened(base, DIRECTORY, parent) as bundle:
+                        for filename in encoded:
+                            with contextlib.suppress(OSError):
+                                os.unlink(filename, dir_fd=bundle)
+                with contextlib.suppress(OSError):
+                    os.rmdir(base, dir_fd=parent)
+                raise
+            return {"path": os.path.join(folder, base), "files": sorted(encoded)}
+    raise Refused(f"Too many experiment exports of {slug} in {folder}.")
+
+
 def operate(request):
     op = request["op"]
     if op == "models":
         return list_models()
     if op == "export":
         return export_svg(request)
+    if op == "export-experiment":
+        return export_experiment(request)
     if request.get("snapshot") is not None and op not in ("sources", "select-source", "read"):
         raise Refused("Branch snapshots are read-only.")
     if op == "stage":

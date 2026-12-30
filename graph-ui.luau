@@ -336,6 +336,189 @@ local function settings_view(parent, graph, nodes, outgoing, routes, o)
     end
 end
 
+local experiment_factor_rows = {
+    { id = "instructions", label = "Instructions" },
+    { id = "model", label = "Model" },
+    { id = "workflow", label = "Workflow" },
+    { id = "effort", label = "Effort" },
+    { id = "policy", label = "Policy" },
+}
+
+local function exp_field(parent, key, label, value, limit, o, placeholder)
+    return field(parent, key, label, value or "", key, limit, o.disabled, placeholder, o.experiment_gen)
+end
+
+local function exp_area(parent, key, label, value, limit, o, placeholder)
+    local row = el(parent, key .. "-field-" .. tostring(o.experiment_gen or 0), "div", { class = "pa-field" })
+    el(row, "label", "label", { text = label, ["for"] = "pa-" .. key })
+    local input = el(row, key, "textarea", {
+        id = "pa-" .. key, rows = "4", maxlength = tostring(limit), value = value or "",
+        placeholder = placeholder, ["aria-label"] = label, disabled = if o.disabled then "" else nil,
+        on = { input = dispatch(key) },
+    })
+    return row, input
+end
+
+local function exp_switch(parent, key, label, on, o, action, value)
+    local row = el(parent, key .. "-row", "div", { class = "pa-exp-switch-row" })
+    el(row, "label", "span", { class = "pa-exp-switch-label", text = label })
+    local act = action or key
+    local sw = el(row, key, "button", {
+        id = "pa-" .. key, class = "pa-switch pa-action-" .. act, role = "switch",
+        ["aria-checked"] = tostring(on == true), ["aria-label"] = label,
+        disabled = if o.disabled then "" else nil,
+        on = { click = if value ~= nil then dispatch(act, value) else dispatch(act) },
+    })
+    el(sw, "thumb", "span", { class = "pa-switch-thumb", ["aria-hidden"] = "true" })
+end
+
+local function variant_form(grid, prefix, variant, o)
+    exp_field(grid, prefix .. "-id", "ID", variant.id or "", 64, o)
+    exp_field(grid, prefix .. "-label", "Label", variant.label or "", 80, o)
+    exp_field(grid, prefix .. "-model", "Model (provider/model)", variant.model or "", 160, o, "provider/model")
+    exp_field(grid, prefix .. "-effort", "Effort", variant.effort or "", 32, o)
+    exp_field(grid, prefix .. "-harness", "Harness (optional: pi, claude-code)", variant.harness or "", 16, o, "omp")
+    exp_field(grid, prefix .. "-workflowRef", "Workflow ref", variant.workflowRef or "", 160, o)
+    exp_field(grid, prefix .. "-instructionsRef", "Instructions ref", variant.instructionsRef or "", 160, o)
+    exp_field(grid, prefix .. "-policyRef", "Policy ref (optional)", variant.policyRef or "", 160, o)
+end
+
+local function experiment_view(parent, o)
+    local exp = if type(o.experiment) == "table" then o.experiment else nil
+    local page = el(parent, "experiment", "div", { class = "pa-experiment-view", ["aria-label"] = "Experiment" })
+    local actions = el(page, "actions", "div", { class = "pa-experiment-actions" })
+    button(actions, "validate", "Validate", "exp-validate", nil, o.disabled)
+    button(actions, "export", "Export bundle", "exp-export", nil, o.disabled, true)
+    if o.experiment_status then
+        el(actions, "status", "p", { class = "pa-muted pa-exp-status", role = "status", text = o.experiment_status })
+    end
+    el(page, "execution-note", "p", {
+        class = "pa-muted pa-exp-note",
+        text = "Panoptes only defines and exports experiment manifests. It never runs experiments, commands, or agents; "
+            .. "external execution requires separate authorization in isolated environments.",
+    })
+    if not exp then
+        el(page, "empty", "p", { class = "pa-muted", text = "Open an experiment configuration to begin." })
+        return
+    end
+
+    local details = el(page, "d", "section", { class = "pa-card pa-exp-card" })
+    el(details, "heading", "h3", { text = "Experiment definition" })
+    local dgrid = el(details, "f", "div", { class = "pa-exp-grid" })
+    exp_field(dgrid, "exp-field-id", "Experiment ID", exp.id or "", 64, o)
+    exp_field(dgrid, "exp-field-title", "Title", exp.title or "", 120, o)
+    choice_control(dgrid, "exp-field-factor", "Factor", exp.factor or "", experiment_factor_rows, o.disabled)
+    exp_field(dgrid, "exp-field-baseCommit", "Base commit (7-40 hex)", exp.baseCommit or "", 40, o, "0000000")
+    exp_field(dgrid, "exp-field-replicates", "Replicates (1-20)",
+        if exp.replicates ~= nil then tostring(exp.replicates) else "", 3, o)
+
+    local baseline_card = el(page, "b", "section", { class = "pa-card pa-exp-card" })
+    el(baseline_card, "heading", "h3", { text = "Baseline (V1)" })
+    variant_form(el(baseline_card, "f", "div", { class = "pa-exp-grid" }), "exp-baseline", exp.baseline or {}, o)
+
+    local alternatives_card = el(page, "a", "section", { class = "pa-card pa-exp-card" })
+    el(alternatives_card, "heading", "h3", { text = "Alternatives" })
+    for idx, alt in ipairs(exp.alternatives or {}) do
+        local item = el(alternatives_card, "a" .. idx, "div", { class = "pa-exp-subcard" })
+        local head = el(item, "head", "div", { class = "pa-exp-item-head" })
+        el(head, "title", "strong", { text = "Alternative " .. tostring(idx) })
+        button(head, "remove", "Remove", "exp-alt-remove", tostring(idx), o.disabled)
+        variant_form(el(item, "f", "div", { class = "pa-exp-grid" }), "exp-alt-" .. idx, alt, o)
+    end
+    button(alternatives_card, "add", "Add alternative", "exp-alt-add", nil, o.disabled)
+
+    local tasks_card = el(page, "t", "section", { class = "pa-card pa-exp-card" })
+    el(tasks_card, "heading", "h3", { text = "Tasks" })
+    for idx, task in ipairs(exp.tasks or {}) do
+        local item = el(tasks_card, "t" .. idx, "div", { class = "pa-exp-subcard" })
+        local head = el(item, "head", "div", { class = "pa-exp-item-head" })
+        el(head, "title", "strong", { text = "Task " .. tostring(idx) })
+        button(head, "remove", "Remove", "exp-task-remove", tostring(idx), o.disabled)
+        local grid = el(item, "f", "div", { class = "pa-exp-grid" })
+        local prefix = "exp-task-" .. idx
+        exp_field(grid, prefix .. "-id", "ID", task.id or "", 64, o)
+        exp_field(grid, prefix .. "-title", "Title", task.title or "", 120, o)
+        exp_field(grid, prefix .. "-inputRef", "Input ref (optional)", task.inputRef or "", 160, o)
+        exp_area(item, prefix .. "-prompt", "Prompt", task.prompt or "", 4096, o)
+    end
+    button(tasks_card, "add", "Add task", "exp-task-add", nil, o.disabled)
+
+    local checks_card = el(page, "c", "section", { class = "pa-card pa-exp-card" })
+    el(checks_card, "heading", "h3", { text = "Checks" })
+    for idx, check in ipairs(exp.checks or {}) do
+        local item = el(checks_card, "c" .. idx, "div", { class = "pa-exp-subcard" })
+        local head = el(item, "head", "div", { class = "pa-exp-item-head" })
+        el(head, "title", "strong", { text = "Check " .. tostring(idx) })
+        button(head, "remove", "Remove", "exp-check-remove", tostring(idx), o.disabled)
+        local grid = el(item, "f", "div", { class = "pa-exp-grid" })
+        local prefix = "exp-check-" .. idx
+        exp_field(grid, prefix .. "-id", "ID", check.id or "", 64, o)
+        exp_field(grid, prefix .. "-label", "Label", check.label or "", 120, o)
+        exp_field(grid, prefix .. "-command", "Command", check.command or "", 512, o)
+        exp_switch(item, prefix .. "-hidden", "Hidden from candidate package", check.hidden ~= false, o, "exp-check-toggle", tostring(idx))
+    end
+    button(checks_card, "add", "Add check", "exp-check-add", nil, o.disabled)
+
+    local policy_card = el(page, "r", "section", { class = "pa-card pa-exp-card" })
+    el(policy_card, "heading", "h3", { text = "Promotion, exclusions, budget and inconclusive rules" })
+    el(policy_card, "promotion-heading", "h4", { text = "Promotion" })
+    local pg = el(policy_card, "p", "div", { class = "pa-exp-grid" })
+    exp_field(pg, "exp-policy-minPassDelta", "Min pass delta (0 to 1)",
+        tostring(exp.promotion and exp.promotion.minPassDelta or ""), 12, o)
+    exp_field(pg, "exp-policy-maxRegression", "Max regression (0 to 0.5)",
+        tostring(exp.promotion and exp.promotion.maxRegression or ""), 12, o)
+    exp_field(pg, "exp-policy-minCompletedRate", "Min completed rate (0 to 1)",
+        tostring(exp.promotion and exp.promotion.minCompletedRate or ""), 12, o)
+    exp_switch(policy_card, "exp-policy-requireChecksPass", "Require checks to pass",
+        exp.promotion and exp.promotion.requireChecksPass == true, o)
+    el(policy_card, "exclusions-heading", "h4", { text = "Exclusions" })
+    for idx, item_text in ipairs(exp.exclusions or {}) do
+        local row = el(policy_card, "x" .. idx, "div", { class = "pa-exp-exclusion-row" })
+        exp_field(row, "exp-exclusion-" .. idx, "Exclusion " .. tostring(idx), item_text or "", 512, o)
+        button(row, "remove", "Remove", "exp-exclusion-remove", tostring(idx), o.disabled)
+    end
+    button(policy_card, "exclusion-add", "Add exclusion", "exp-exclusion-add", nil, o.disabled)
+    el(policy_card, "budget-heading", "h4", { text = "Budget" })
+    local bg = el(policy_card, "b", "div", { class = "pa-exp-grid" })
+    exp_field(bg, "exp-policy-maxCostUsd", "Max cost (USD)",
+        tostring(exp.budget and exp.budget.maxCostUsd or ""), 12, o)
+    exp_field(bg, "exp-policy-maxTokens", "Max tokens",
+        tostring(exp.budget and exp.budget.maxTokens or ""), 12, o)
+    exp_field(bg, "exp-policy-maxWallMinutes", "Max wall minutes",
+        tostring(exp.budget and exp.budget.maxWallMinutes or ""), 12, o)
+    el(policy_card, "inconclusive-heading", "h4", { text = "Inconclusive" })
+    local ig = el(policy_card, "i", "div", { class = "pa-exp-grid" })
+    exp_field(ig, "exp-policy-minSamplesPerVariant", "Min samples per variant",
+        tostring(exp.inconclusive and exp.inconclusive.minSamplesPerVariant or ""), 6, o)
+    exp_field(ig, "exp-policy-maxTieRate", "Max tie rate (0 to 1)",
+        tostring(exp.inconclusive and exp.inconclusive.maxTieRate or ""), 12, o)
+    exp_field(ig, "exp-policy-minEffectSize", "Min effect size (0 to 1)",
+        tostring(exp.inconclusive and exp.inconclusive.minEffectSize or ""), 12, o)
+    exp_switch(policy_card, "exp-policy-requireBalancedPairs", "Require balanced pairs",
+        exp.inconclusive and exp.inconclusive.requireBalancedPairs == true, o)
+
+    local judge_card = el(page, "j", "section", { class = "pa-card pa-exp-card" })
+    el(judge_card, "heading", "h3", { text = "Independent judge" })
+    local judge_required = type(exp.judge) == "table" and exp.judge.required == true
+    exp_switch(judge_card, "exp-judge-toggle", "Judge required", judge_required, o)
+    if judge_required then
+        exp_field(judge_card, "exp-judge-model", "Judge model (provider/model)",
+            exp.judge.model or "", 160, o, "provider/judge-model")
+        exp_area(judge_card, "exp-judge-rubric", "Judge rubric", exp.judge.rubric or "", 4096, o)
+        exp_switch(judge_card, "exp-judge-swap", "Swap pair order", true, { disabled = true })
+        exp_switch(judge_card, "exp-judge-tie", "Treat order flips as ties", true, { disabled = true })
+        el(judge_card, "pairing", "p", {
+            class = "pa-muted",
+            text = "Deterministic checks run before judging. Pairwise order is always swapped and order flips count as ties.",
+        })
+    else
+        el(judge_card, "none", "p", {
+            class = "pa-muted",
+            text = "No independent judge required. Deterministic checks decide the evaluation.",
+        })
+    end
+end
+
 local function sim_overlay(sim)
     if not sim then return nil end
     local overlay = { visited_steps = {}, visited_edges = {}, backup_steps = {}, witness_steps = {}, witness_edges = {} }
@@ -410,7 +593,10 @@ function graph_ui.studio(parent, graph, o)
     local nodes, outgoing, routes = index(graph)
     local bar = el(parent, "views", "div", { class = "pa-view-bar" })
     local tabs = el(bar, "tabs", "div", { class = "pa-segmented", role = "tablist", ["aria-label"] = "Workflow views" })
-    for _, tab in ipairs({ { "flow", "Flow" }, { "simulate", "Simulate" }, { "models", "Models" }, { "settings", "Settings" } }) do
+    for _, tab in ipairs({
+        { "flow", "Flow" }, { "simulate", "Simulate" }, { "models", "Models" },
+        { "settings", "Settings" }, { "experiment", "Experiments" },
+    }) do
         local id = tab[1]
         local control = el(tabs, id, "button", {
             class = "pa-segment", role = "tab", ["data-pa-view"] = id, ["aria-selected"] = tostring(o.view == id),
@@ -424,13 +610,15 @@ function graph_ui.studio(parent, graph, o)
     el(bar, "mode", "div", { class = "pa-stage", text = o.stage })
 
     if o.draft and o.draft.templates and o.view == "flow" then template_strip(parent, graph, o) end
-    if o.draft and o.draft.create and o.view ~= "settings" then
+    if o.draft and o.draft.create and o.view ~= "settings" and o.view ~= "experiment" then
         detail_fields(el(parent, "create", "div", { class = "pa-create-strip" }), graph, o)
     end
     if o.view == "models" then
         models_view(parent, graph, o)
     elseif o.view == "settings" then
         settings_view(parent, graph, nodes, outgoing, routes, o)
+    elseif o.view == "experiment" then
+        experiment_view(parent, o)
     elseif o.view == "simulate" then
         sim_view(parent, graph, nodes, outgoing, o)
     else
