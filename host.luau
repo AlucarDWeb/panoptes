@@ -4,6 +4,7 @@ local storage = require("./storage")
 local editor = require("./editor")
 local templates = require("./templates")
 local experiment = require("./experiment")
+local results = require("./results")
 local carly = require("./carly-host")
 
 local requests = {}
@@ -101,6 +102,7 @@ local function reset_document(state)
     state.sim = nil
     state.error, state.notice = nil, nil
     state.experiment, state.experiment_status, state.experiment_gen = nil, nil, 0
+    state.results_report = nil
     state.view, state.carly_open = "flow", false
 end
 
@@ -399,7 +401,7 @@ end)
 
 tern.block.define("workflow", {
     init = function(cx, args, saved)
-        local state = { path = args[1] or "", path_gen = 0, view = "flow", skill_query = "" }
+        local state = { path = args[1] or "", path_gen = 0, view = "flow", skill_query = "", results_path = "", results_match_config = false }
         if type(saved) ~= "table" then return state end
         if type(saved.path) == "string" then state.path = saved.path end
         if type(saved.path_gen) == "number" then state.path_gen = saved.path_gen end
@@ -409,6 +411,11 @@ tern.block.define("workflow", {
         end
         if experiment.draft_valid(saved.experiment) then state.experiment = saved.experiment end
         if type(saved.experiment_gen) == "number" then state.experiment_gen = saved.experiment_gen end
+        if type(saved.results_path) == "string" then state.results_path = saved.results_path end
+        state.results_match_config = saved.results_match_config == true
+        if results.report_valid(saved.results_report) then
+            state.results_report = results.tag_report(saved.results_report)
+        end
         if editor.sim_valid(saved.sim) then state.sim = saved.sim end
         -- The page keeps typed text by itself, so it only gets the text that a reload took from it.
         if type(saved.import) == "string" then state.import, state.import_restored = saved.import, saved.import end
@@ -449,6 +456,8 @@ tern.block.define("workflow", {
             skill = state.skill, source = state.source, edit = state.edit, preview = state.preview,
             sources = state.sources, import = state.import, inspect = state.inspect, view = state.view, sim = state.sim,
             experiment = tag_experiment(state.experiment), experiment_gen = state.experiment_gen or 0,
+            results_path = state.results_path or "", results_match_config = state.results_match_config == true,
+            results_report = if state.results_report then results.tag_report(state.results_report) else nil,
             error = state.error, notice = state.notice, notice_until = state.notice_until, saving = state.saving,
             carly_open = state.carly_open == true,
             carly_lost = proposal == "waiting" or proposal == "ready" or proposal == "rejected" or proposal == "expired",
@@ -466,6 +475,8 @@ tern.block.define("workflow", {
             view = state.view, sim = state.sim, carly_open = state.carly_open == true, skill_query = state.skill_query,
             experiment = state.experiment, experiment_status = state.experiment_status,
             experiment_gen = state.experiment_gen or 0,
+            results_path = state.results_path or "", results_match_config = state.results_match_config == true,
+            results_report = if state.results_report then results.tag_report(state.results_report) else nil,
             picker_open = state.picker_open == true,
             sources_open = state.sources_open == true,
             sources = state.sources,
@@ -556,6 +567,35 @@ tern.block.define("workflow", {
             run(state, cx, { op = "export", slug = slug, svg = value }, function(result)
                 -- Longer: there is a path to read.
                 notify(state, cx, "Exported to " .. result.path, longest_notice)
+            end)
+        elseif action == "results-path" and type(value) == "string" then
+            state.results_path = value
+        elseif action == "results-toggle-match" then
+            state.results_match_config = not (state.results_match_config == true)
+        elseif action == "results-clear" then
+            state.results_report, state.error, state.notice = nil, nil, nil
+        elseif action == "results-import" then
+            local path = if type(state.results_path) == "string" then state.results_path:match("^%s*(.-)%s*$") else ""
+            local expected = nil
+            if state.results_match_config then
+                local draft = ensure_experiment(state)
+                expected = { experimentId = draft.id, configId = experiment.config_id(draft) }
+            end
+            state.busy, state.error, state.notice = true, nil, nil
+            storage({ op = "read-results", path = path }, function(result, err)
+                state.busy = false
+                if err then
+                    state.error, state.results_report = err, nil
+                else
+                    local report, parse_err = results.parse_and_compare(result and result.raw, expected)
+                    if report then
+                        state.results_report, state.error = results.tag_report(report), nil
+                        notify(state, cx, "Imported results (read-only).", longest_notice)
+                    else
+                        state.error, state.results_report = parse_err, nil
+                    end
+                end
+                cx:render()
             end)
         elseif action == "exp-validate" then
             if state.edit then state.edit.prompt = nil end

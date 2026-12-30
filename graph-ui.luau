@@ -372,6 +372,184 @@ local function exp_switch(parent, key, label, on, o, action, value)
     el(sw, "thumb", "span", { class = "pa-switch-thumb", ["aria-hidden"] = "true" })
 end
 
+local function number_text(value)
+    if type(value) ~= "number" then return "N/A" end
+    if value == math.floor(value) then return string.format("%.0f", value) end
+    local text = string.format("%.3f", value)
+    text = text:gsub("0+$", ""):gsub("%.$", "")
+    return text
+end
+
+local function results_stats_text(stats)
+    if type(stats) ~= "table" then return "N/A · missing 0" end
+    local missing = tostring(stats.missing or 0)
+    if (stats.count or 0) == 0 or stats.median == nil then
+        return "N/A · missing " .. missing
+    end
+    return number_text(stats.median) .. " median · IQR " .. number_text(stats.iqr)
+        .. " · " .. tostring(stats.count or 0) .. "/" .. tostring(stats.denominator or 0)
+        .. " · missing " .. missing
+end
+
+local function results_section(parent, o)
+    local section = el(parent, "results", "section", {
+        class = "pa-card pa-results-section", ["aria-label"] = "Imported results comparison",
+    })
+    el(section, "heading", "h3", { text = "Compare imported results (read-only)" })
+    el(section, "note", "p", {
+        class = "pa-muted pa-results-note",
+        text = "Read-only import: never modifies skills, models, or policies, and never opens external references.",
+    })
+    local form = el(section, "controls", "div", { class = "pa-results-controls" })
+    local path_field = el(form, "results-path-field-0", "div", { class = "pa-field" })
+    el(path_field, "label", "label", { text = "Results file path", ["for"] = "pa-results-path" })
+    local function send_import(ui, ev)
+        ui.send(ev.key, "results-import", ev.value or "")
+    end
+    el(path_field, "input", "input", {
+        id = "pa-results-path", type = "text", value = o.results_path or "", maxlength = "4096",
+        placeholder = "/path/to/results.json", ["aria-label"] = "Results file path",
+        disabled = if o.disabled then "" else nil,
+        on = {
+            input = dispatch("results-path"),
+            submit = send_import,
+            keydown = function(ui, ev)
+                if ev.value == "Enter" then send_import(ui, ev) end
+            end,
+        },
+    })
+    local actions = el(form, "actions", "div", { class = "pa-results-actions" })
+    button(actions, "import", "Import results", "results-import", nil, o.disabled, true)
+    button(actions, "clear", "Clear", "results-clear", nil, o.disabled)
+    exp_switch(form, "results-toggle-match", "Match current experiment and config", o.results_match_config == true, o)
+
+    local report = if type(o.results_report) == "table" then o.results_report else nil
+    if not report then
+        el(section, "empty", "p", { class = "pa-muted", text = "No imported results yet." })
+        return
+    end
+    local variant_list = if type(report.variants) == "table" then report.variants else {}
+    local conclusion = if type(report.conclusion) == "table" then report.conclusion else {}
+    local ready = conclusion.status == "review_ready"
+    local verdict = el(section, "verdict", "div", {
+        class = "pa-results-verdict " .. (if ready then "pa-results-verdict-ready" else "pa-results-verdict-inconclusive"),
+        role = "status",
+    })
+    el(verdict, "headline", "strong", {
+        text = if ready then "Ready for human review — no automatic promotion"
+            else "Inconclusive — no sharp ranking or automatic promotion",
+    })
+    local reasons = if type(conclusion.reasons) == "table" then conclusion.reasons else {}
+    if #reasons > 0 then
+        local list_box = el(verdict, "reasons", "ul", { class = "pa-results-reasons" })
+        for idx, reason in ipairs(reasons) do
+            el(list_box, "r" .. tostring(idx), "li", { text = tostring(reason) })
+        end
+    end
+    el(section, "meta", "p", {
+        class = "pa-muted pa-results-meta",
+        text = "Experiment " .. tostring(report.experimentId or "") .. " · Config "
+            .. tostring(report.configId or "") .. " · Baseline " .. tostring(report.baselineCode or "")
+            .. " · Records " .. tostring(report.recordCount or 0),
+    })
+
+    local coverage = el(section, "coverage", "div", { class = "pa-results-coverage" })
+    el(coverage, "heading", "h4", { text = "Coverage" })
+    for _, variant in ipairs(variant_list) do
+        local row = el(coverage, "v-" .. short_key(tostring(variant.code or "")), "div", {
+            class = "pa-results-coverage-row",
+        })
+        el(row, "code", "strong", {
+            text = tostring(variant.code or "") .. (if variant.isBaseline then " (baseline)" else ""),
+        })
+        el(row, "counts", "p", {
+            class = "pa-muted",
+            text = "assigned " .. number_text(variant.assigned) .. " · completed " .. number_text(variant.completed)
+                .. " · failed " .. number_text(variant.failed) .. " · abandoned " .. number_text(variant.abandoned)
+                .. " · excluded " .. number_text(variant.excluded) .. " · partial " .. number_text(variant.partial)
+                .. " · missing " .. number_text(variant.missing),
+        })
+    end
+
+    local scroll = el(section, "table-wrap", "div", {
+        class = "pa-results-scroll", tabindex = "0", ["aria-label"] = "Comparison metrics",
+    })
+    local grid = el(scroll, "table", "table", { class = "pa-results-table" })
+    local head = el(grid, "head", "thead")
+    local head_row = el(head, "row", "tr")
+    el(head_row, "metric", "th", { text = "Metric", scope = "col" })
+    for _, variant in ipairs(variant_list) do
+        local code = tostring(variant.code or "")
+        el(head_row, "v-" .. short_key(code), "th", {
+            text = code .. (if variant.isBaseline then " (baseline)" else ""), scope = "col",
+        })
+    end
+    local body = el(grid, "body", "tbody")
+    local function metric_row(key, label, render)
+        local row = el(body, key, "tr")
+        el(row, "label", "th", { text = label, scope = "row" })
+        for _, variant in ipairs(variant_list) do
+            local code = tostring(variant.code or "")
+            el(row, "v-" .. short_key(code), "td", { text = render(variant) })
+        end
+    end
+    metric_row("first-pass", "First-pass success", function(variant)
+        local first_pass = if type(variant.firstPass) == "table" then variant.firstPass else {}
+        local missing = first_pass.missing or 0
+        return number_text(first_pass.numerator or 0) .. "/" .. number_text(first_pass.denominator or 0)
+            .. (if missing > 0 then " · missing " .. number_text(missing) else "")
+    end)
+    metric_row("correction-rounds", "Correction rounds", function(variant)
+        return results_stats_text(variant.correctionRounds)
+    end)
+    metric_row("review-rounds", "Review rounds", function(variant)
+        return results_stats_text(variant.reviewRounds)
+    end)
+    metric_row("escalations", "Escalations", function(variant)
+        local escalations = if type(variant.escalations) == "table" then variant.escalations else {}
+        return tostring(escalations.numerator or 0) .. "/" .. tostring(escalations.denominator or 0)
+            .. " · missing " .. tostring(escalations.missing or 0)
+    end)
+    metric_row("escaped-defects", "Escaped defects", function(variant)
+        local escaped = if type(variant.escapedDefects) == "table" then variant.escapedDefects else {}
+        if escaped.estimateAvailable == true then
+            local window = if escaped.windowDays ~= nil then tostring(escaped.windowDays) .. " days"
+                else "window not set"
+            return tostring(escaped.runsWithDefects or 0) .. "/" .. tostring(escaped.concluded or 0)
+                .. " (" .. window .. ")"
+        end
+        return "Not concluded (" .. tostring(escaped.concluded or 0) .. "/" .. tostring(variant.completed or 0)
+            .. ") — no estimate"
+    end)
+    metric_row("tokens", "Tokens / completed task", function(variant)
+        return results_stats_text(variant.tokensPerCompleted)
+    end)
+    metric_row("active-time", "Active time", function(variant)
+        return results_stats_text(variant.activeSeconds)
+    end)
+    metric_row("wait-time", "Wait time", function(variant)
+        return results_stats_text(variant.waitSeconds)
+    end)
+
+    local pairwise = if type(report.pairwise) == "table" then report.pairwise else nil
+    if pairwise and (pairwise.present == true or (pairwise.entries or 0) > 0) then
+        local box = el(section, "pairwise", "div", { class = "pa-results-pairwise" })
+        el(box, "heading", "h4", { text = "Pairwise" })
+        local wins = if type(pairwise.wins) == "table" then pairwise.wins else {}
+        local win_parts = {}
+        for _, variant in ipairs(variant_list) do
+            local code = tostring(variant.code or "")
+            win_parts[#win_parts + 1] = code .. ": " .. tostring(wins[code] or 0)
+        end
+        el(box, "counts", "p", {
+            class = "pa-muted",
+            text = "paired " .. number_text(pairwise.paired) .. " · wins " .. table.concat(win_parts, ", ")
+                .. " · ties " .. number_text(pairwise.ties) .. " · order-flip ties "
+                .. number_text(pairwise.orderFlipTies) .. " · unpaired " .. number_text(pairwise.unpaired),
+        })
+    end
+end
+
 local function variant_form(grid, prefix, variant, o)
     exp_field(grid, prefix .. "-id", "ID", variant.id or "", 64, o)
     exp_field(grid, prefix .. "-label", "Label", variant.label or "", 80, o)
@@ -399,6 +577,7 @@ local function experiment_view(parent, o)
     })
     if not exp then
         el(page, "empty", "p", { class = "pa-muted", text = "Open an experiment configuration to begin." })
+        results_section(page, o)
         return
     end
 
@@ -517,6 +696,7 @@ local function experiment_view(parent, o)
             text = "No independent judge required. Deterministic checks decide the evaluation.",
         })
     end
+    results_section(page, o)
 end
 
 local function sim_overlay(sim)

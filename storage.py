@@ -26,6 +26,7 @@ MAX_SKILL = 128 * 1024
 MAX_SVG = 2 * 1024 * 1024
 MAX_EXPERIMENT_FILE = 512 * 1024
 MAX_EXPERIMENT_TOTAL = 2 * 1024 * 1024
+MAX_RESULTS = 2 * 1024 * 1024
 EXPERIMENT_FILES = frozenset({
     "manifest.json", "candidate-package.json", "reserved-checks.json", "evaluator-key.json", "judge-package.json",
 })
@@ -824,10 +825,38 @@ def export_experiment(request):
     raise Refused(f"Too many experiment exports of {slug} in {folder}.")
 
 
+def read_results(request):
+    """Read one bounded results file without following links, writing, or opening references inside it."""
+    path = request.get("path")
+    if not isinstance(path, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        raise Refused("Choose a full results file path with no control characters.")
+    parts = absolute_parts(path)
+    if not parts:
+        raise Refused("Choose a full results file path.")
+    with directory(parts[:-1]) as parent:
+        with opened(parts[-1], READ_FILE, parent) as fd:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise Refused("Results must be a normal file.")
+            if info.st_size > MAX_RESULTS:
+                raise Refused("The results file is too big (max 2 MiB).")
+            with os.fdopen(fd, "rb", closefd=False) as file:
+                data = file.read(MAX_RESULTS + 1)
+    if len(data) > MAX_RESULTS:
+        raise Refused("The results file is too big (max 2 MiB).")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused("The results file is not valid UTF-8.") from None
+    return {"path": "/" + "/".join(parts), "raw": text}
+
+
 def operate(request):
     op = request["op"]
     if op == "models":
         return list_models()
+    if op == "read-results":
+        return read_results(request)
     if op == "export":
         return export_svg(request)
     if op == "export-experiment":
