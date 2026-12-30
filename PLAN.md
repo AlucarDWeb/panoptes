@@ -1,10 +1,9 @@
 # Panoptes — development plan
 
-**Status:** P1–P3 implemented. P4's conversion and pre-dispatch consumer resolver
-are implemented in an isolated Metis worktree. The live P4 run still requires an
-approved named Metis task and governing rules that allow the factory there.
-P3's live Carly check awaits explicit consent. Native Tern plugin, independent
-of Metis.
+**Status (2026-12-30):** P1–P4 are done, except for one P4 check that no run has met (see
+its result). P6 waits for one review run by Pi. P5 waits until the owner makes the repository
+public. The owner tried Carly live when creating `panoptes-dev` with it (P3). Native Tern
+plugin, independent of Metis.
 
 ## Product contract
 
@@ -171,6 +170,13 @@ run to show the corrected route in use. A simulated graph or a discoverable skil
 alone is not runtime proof. Reopening or saving does not launch or alter a run.
 Keep Metis-only inputs out of the public plugin package.
 
+**Result (2026-12-29 and 30):** the factory ran four real Metis tasks from the frozen saved
+skill, and the owner merged all four. Every review ran on `openai-codex/gpt-6-astra`, never an
+author of the code. In one task the medium builder took over after three failed gates, and the
+review followed the route of the raised complexity. **Not shown:** a self-review route refused
+before dispatch. Panoptes does not save such a graph, and the script that checked it in Metis is
+gone, so only the agents' instructions cover a file written by hand.
+
 ### P5 — Release readiness
 
 Verify the package from a clean checkout, document Tern compatibility and install
@@ -207,8 +213,12 @@ there; the other steps stay in omp. The factory skill has its «Commands», and 
 `.omp/RULES.md` follow the new rule. No step is a hidden `claude -p` job any more. Rehearsed on a toy
 repository; see «Commands in the skill» in `HANDOFF.md`.
 
-**Left:** one real task. Before it, the owner has to trust `~/Dev/metis-worktrees` in Pi: without that,
-the orchestrator stops at Pi's question.
+**First real run (2026-12-29 and 30):** the owner had trusted `~/Dev/metis-worktrees` in Pi. The task
+orchestrator ran in Pi for all four tasks and finished them; research, builders and reviews ran in
+visible omp tabs. No backup was used: when the reviewer's quota ran out, that task waited for it to
+reset.
+
+**Left:** a task of hard complexity. Only the hard review runs in Pi, and all four tasks were medium.
 
 **Acceptance:** a real Metis task completes a review run by Pi.
 
@@ -225,8 +235,8 @@ Decided on 2026-12-27: it stays private and as it is for now; clean everything t
 
 ### Trial — Tern's browser for prototype work
 
-After Metis task 173a, on a copy of the prototype. No Panoptes code: if it works, it
-becomes a rule in Metis's prototype skill.
+Can start: Metis task 173a is merged. On a copy of the prototype. No Panoptes code: if it
+works, it becomes a rule in Metis's prototype skill.
 
 - `tern browser` opens a page off screen (`"show":false`), then `snapshot`, `act`,
   `eval` and `capture` drive it; `pick` lets the owner click an element for the agent.
@@ -238,8 +248,20 @@ becomes a rule in Metis's prototype skill.
 ### To explore — Gherkin specs
 
 Raised by the owner on 2026-12-26. Step 1 is written in the Metis factory skill («Scenarios»,
-checked by `check-pr.py --scenarios`) and waits for its first run. Compare it with Task 173a,
-which had no scenarios: six review rounds, over five hours, about 5 dollars after four rounds.
+checked by `check-pr.py --scenarios`) and had its first run on 2026-12-29 and 30.
+
+| Task | Review rounds | Research, build and review | Cases the scenarios had missed |
+|---|---|---|---|
+| 173a, no scenarios | 6 | about $5 after four rounds | — |
+| 203a | 2 | $7.13 | 3 |
+| 204a | 1 | $6.24 | none; the reviewer added one, already covered |
+| 202a | 2 | $10.96 | 2 |
+| 205a | 2 | $11.20 | 2 |
+
+Fewer rounds, but the tasks differ in size and models, so this does not prove that the scenarios
+are the reason. The blocking findings were mostly checks that could not fail, which a scenario
+does not prevent. **Proposal:** leave step 2 out. `check-pr.py` already enforces the scenarios where
+they are used, and nothing in the run asked for a setting in Panoptes. The owner decides.
 
 1. **Task specs, no Panoptes code.** On one real task, the research step writes the
    acceptance checks as Given/When/Then scenarios with stable IDs in the frozen

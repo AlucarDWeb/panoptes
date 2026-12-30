@@ -6,7 +6,7 @@ Start with `PLAN.md` for architecture/security boundaries. This handoff gives th
 
 ## 0. Status — overhaul implemented (2026-12-26)
 
-Phases 1–5 below are done in the uncommitted working tree. Sections 2–3 are kept as the original audit and plan: they describe the *old* UI. What differs from the plan or is easy to trip over:
+Phases 1–5 below are done and merged. Sections 1–3 are kept as the original audit and plan: they describe the *old* UI and its state then. What differs from the plan or is easy to trip over:
 
 - **New files**: `controls.luau` (shared buttons/fields), `tests/studio.py` (above-fold check, model picker, custom selector and effort edits with a fake catalog).
 - **Removed**: the v1 `Draft` screen, `create_v1`/`workflow.preview`, `move-step`. Version 1 files open in the same flowchart and are rewritten as v2 only on Save.
@@ -20,6 +20,7 @@ Phases 1–5 below are done in the uncommitted working tree. Sections 2–3 are 
 - **Test polling**: `until` in `tests/p1.py` polls every 100 ms. At 30 ms the queries starve headless Tern's own `docs:edit`/`docs:save`, and saves appear to hang.
 - **Clicks in tests**: `wait MS` moves only the app's clock. After a click, poll or leave real time (10 ms was enough even with Pi's 461 models), or you read the page from before. A click sent while the page is still moving, for example because an error bar has just gone, hits what is beside its target: wait for the bar to go first, as `type_model` in `tests/harness.py` does.
 - **The page has 50 ms for each call, compiling included.** Tern's manual says that compiling a module does not count, but for a pane it does (measured on 2026-12-30 with Tern 1.0.7). One `graph-ui.luau` of 92 KB took 28 of about 37 ms on an idle machine, so the pane failed as soon as it ran a third slower. Now `load_graph` in `ui.luau` requires one module per timer call, in the order of `parts`: `labels`, `flow-order`, `flow-layout`, `flow-map`, `inspector`, `graph-ui`. A new page module goes in `parts` after those it needs, in `plugin.toml` and in `PACKAGE` in `tests/p1.py`. Keep each under about 35 KB; `flow-layout` and `inspector` are the slowest, around 10 ms. `tests/start.py` opens the pane in one Tern at half speed. It holds at 40% of the processor; below 30% it can still fail.
+- **To test under load, slow one Tern down**, as `tests/start.py` does, instead of opening many: on 2026-12-30 twelve of them took about 8 GB of the owner's 14.
 - **Run at most three or four suites at once.** On a saturated machine Tern reports `UI initialization exceeded 50ms` when opening the pane. Measured with eight Terns: 5.4% of opens before the overhaul, 7.8% after; 0 of 470 for both on an otherwise idle machine. On 2026-12-29, 1 of about 500 with eight Terns, both without and with the choice of harness. A suite that cannot find `#pa-path` right after the start usually met this: run it again alone.
 
 ---
@@ -27,9 +28,9 @@ Phases 1–5 below are done in the uncommitted working tree. Sections 2–3 are 
 ## 1. State Before the Overhaul
 
 ### Installed & Running
-- Repo: `/home/waldganger/Dev/panoptes` (uncommitted working tree changes).
+- Repo: `/home/waldganger/Dev/panoptes`.
 - **Live Tern link (user-authorized)**: linked in `~/.config/tern/plugins` via `tern plugin link /home/waldganger/Dev/panoptes`. After editing Panoptes files, run `tern plugin reload panoptes` (with `TERN_CONFIG_DIR`/`TERN_DAEMON_SOCKET` unset) to push updates to the user's live Tern window.
-- **Metis worktree**: `/home/waldganger/Dev/metis-worktrees/panoptes-p4` (detached at `e297f0e6`). `.agents/skills/metis-code-factory/SKILL.md` now contains the full 13-step, 21-link **Metis Code Factory** workflow (Coordinator → Orchestrator → Researcher → DeepSeek/Sol builders + gates + post-review fix loops → PR/blocked), split cleanly between the `panoptes-workflow` JSON block and operational prose (including continuous Tern To-Do board intake). `resolve-model.py` supports `role`, `engineer`, and `review` (8/8 tests pass in `test_resolve_model.py`). Do **not** modify Metis during the Panoptes UX overhaul.
+- **Metis worktree** (removed since; the skill is now on Metis's `main`): `/home/waldganger/Dev/metis-worktrees/panoptes-p4` (detached at `e297f0e6`). `.agents/skills/metis-code-factory/SKILL.md` now contains the full 13-step, 21-link **Metis Code Factory** workflow (Coordinator → Orchestrator → Researcher → DeepSeek/Sol builders + gates + post-review fix loops → PR/blocked), split cleanly between the `panoptes-workflow` JSON block and operational prose (including continuous Tern To-Do board intake). `resolve-model.py` supports `role`, `engineer`, and `review` (8/8 tests pass in `test_resolve_model.py`). Do **not** modify Metis during the Panoptes UX overhaul.
 
 ### Implemented Capabilities
 - **Core & Storage (`storage.py`, `storage.luau`, `window.luau`)**: P1–P4 verified; symlink-safe fd-anchored operations; revision & native-editor conflict guards; `op="sources"` / `op="select-source"` for Git worktrees (read/write, verified via `--git-common-dir`) and unattached local branches (read-only pinned commit snapshots via `git ls-tree` + `git cat-file`, max 128 KiB, symlinks excluded); `op="models"` fetching authenticated logged-in models from `omp models --json` (returns 63 models across `openai-codex`, `opencode-go`, `stencil` on this machine).
@@ -177,8 +178,8 @@ Observed across all 6 screens (`Welcome`, `Saved`, `Edit top`, `Edit scrolled`, 
 
 ## 5. Rules for the Next Agent
 
-- Do **not** commit, push, create remotes, or touch Metis files unless explicitly asked.
-- Do **not** launch Code Factory agents or modify `~/Dev/metis-worktrees/panoptes-p4`.
+- Finished work goes to `main` through a pull request, never directly. Do **not** touch Metis files or launch Code Factory agents unless explicitly asked.
+- Work in a worktree of its own: the live Tern loads the main checkout and reloads Panoptes at every change there, a `git pull` included. Ask before that.
 - Keep all tests isolated (scratch `TERN_CONFIG_DIR`); only use `tern plugin reload panoptes` at the very end to refresh the user's already-linked base Tern plugin.
 - Remember: in `tests/p1.py:sandbox()`, `omp models --json` returns `[]` because `HOME` and `DBUS_SESSION_BUS_ADDRESS` are stripped; to test multi-provider logged-in models deterministically in isolated tests, pass a tiny `omp` wrapper ahead in `PATH` or verify against real `HOME` + `DBUS_SESSION_BUS_ADDRESS` with isolated `TERN_CONFIG_DIR`.
 
@@ -242,6 +243,7 @@ Observed across all 6 screens (`Welcome`, `Saved`, `Edit top`, `Edit scrolled`, 
 - `maxRounds` counts how many times a link is taken: with 2, the third failure exits. The interface says «2 retries».
 - Carly can change a step's ID with `rename_step`, and is told not to repeat limits in instructions.
 - `.agents/skills/panoptes-dev` is Panoptes's own workflow, created by the owner with Carly. Its IDs, two contradictory sentences and the guide were corrected by hand.
+- On 2026-12-30 `panoptes-dev` and `fix-bug` got the current guide and, by a save in Panoptes, their «Commands». Before that they still told agents to start steps with `omp -p` and `claude -p`. Neither has run since.
 
 ## Flowchart cards
 
@@ -261,5 +263,5 @@ Observed across all 6 screens (`Welcome`, `Saved`, `Edit top`, `Edit scrolled`, 
 ## Reloads
 
 - Tern watches the plugin's folder, so saving a skill of Panoptes itself reloads Panoptes. The block's `save` returns what must survive and `init` restores it: a new field of the state that matters after a reload must be added to both.
-- `saving` is set from the Save click until the file is open again. If the reload comes in between, `resume_save` reads the file and either shows «Saved» or keeps the preview with an error. It never writes.
+- `saving` is set from the Save click until the file is open again. If the reload comes in between, `resume_save` reads the file and either shows «Saved» or keeps the preview with an error. It never writes. `tests/reload.py` covers both.
 - Not kept: Carly requests (their grants die with the worker, so the draft says «Expired») and the model list, which is fetched again.
