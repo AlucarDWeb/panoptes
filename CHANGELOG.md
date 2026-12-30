@@ -24,6 +24,8 @@
 
 ### Fixed
 
+- Panoptes opens on a busy computer. When other programs kept the processor occupied, the tab could show
+  «UI initialization exceeded 50ms» instead of the page. A workflow may say «Loading…» for a moment.
 - In new workflows, only a review runs without commands. Steps that reproduce or check something can run
   them.
 - Saving a skill in the folder that Tern loads Panoptes from no longer closes the workflow. After any reload

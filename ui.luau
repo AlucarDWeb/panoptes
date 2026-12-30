@@ -2,9 +2,12 @@ local kit = tern.kit
 local view = kit.view()
 local el = kit.el
 local controls = require("controls")
-local graph_ui = require("graph-ui")
 
 local send, button = controls.send, controls.button
+
+-- Tern stops a call after 50 ms and counts compiling too, so the graph loads one module per call, each after those it needs.
+local parts = { "labels", "flow-order", "flow-layout", "flow-map", "inspector", "graph-ui" }
+local graph_ui, latest
 
 local function short_oid(oid)
     if type(oid) ~= "string" then return "" end
@@ -325,7 +328,9 @@ local function content(editor, state, snap, want_focus)
     local skills = if state.checkout then state.checkout.skills else {}
     local claude_skills = state.checkout and state.checkout.claude_skills
     local models = { catalog = state.models, loading = state.models_loading }
-    if state.preview then
+    if not graph_ui and (state.preview or state.edit or (state.skill and state.skill.graph)) then
+        stage(editor, "Loading…")
+    elseif state.preview then
         local draft, preview = state.edit, state.preview
         stage(editor, if state.convertible then "Check conversion" elseif draft.create then "Check & save" else "Check changes")
         -- The diff is what a person approves, so it comes before the graph.
@@ -371,6 +376,7 @@ end
 local focused = {}
 
 local function render(ui, state)
+    latest = state
     local wanted = {}
     local function want_focus(name, node) wanted[name] = node.key end
     view.render(ui, "", nil, function(root)
@@ -393,4 +399,17 @@ local function render(ui, state)
     focused = wanted
 end
 
-return { mount = render, update = render, event = view.event }
+local function load_graph(ui)
+    local name = table.remove(parts, 1)
+    if not name then return render(ui, latest) end
+    local part = require(name)
+    if name == "graph-ui" then graph_ui = part end
+    ui.after(0, load_graph)
+end
+
+local function mount(ui, state)
+    render(ui, state)
+    ui.after(0, load_graph)
+end
+
+return { mount = mount, update = render, event = view.event }
