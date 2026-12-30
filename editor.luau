@@ -95,6 +95,10 @@ local function add_next_step(draft, step, at)
     for _, edge in ipairs(draft.graph.edges) do
         if edge.from == step.id then table.insert(outgoing, edge) end
     end
+    if step.exit ~= nil then
+        step.exit = nil
+        if draft.graph.reviewExhaustedTo == step.id then draft.graph.reviewExhaustedTo = nil end
+    end
     local only = outgoing[1]
     local id = new_step(draft, at)
     if #outgoing == 1 and only.outcome == "always" and not only.when and not only.maxRounds then
@@ -127,6 +131,7 @@ function editor.commit_id(draft)
             if edge.to == old then edge.to = new end
         end
         if graph.entry == old then graph.entry = new end
+        if graph.reviewExhaustedTo == old then graph.reviewExhaustedTo = new end
         for _, slot in ipairs({ "", "/backup" }) do
             if draft.model_picker == "role:" .. old .. slot then draft.model_picker = "role:" .. new .. slot end
         end
@@ -251,8 +256,60 @@ function editor.apply(draft, ev)
     elseif action == "auto-merge" then
         -- Off is the default, so it leaves no field behind.
         graph.autoMerge = if graph.autoMerge then nil else true
+    elseif action == "upgrade-v3" and graph.version == 2 then
+        graph.version = 3
+        draft.gen += 1
+    elseif action == "toggle-separate-families" and graph.version == 3 then
+        graph.separateFamilies = if graph.separateFamilies then nil else true
+        draft.gen += 1
+    elseif action == "max-review-rounds" and graph.version == 3 then
+        local raw = if type(value) == "string" then value:match("^%s*(.-)%s*$") else ""
+        if raw == "" then
+            graph.maxReviewRounds, graph.reviewExhaustedTo = nil, nil
+        else
+            local n = tonumber(raw)
+            if not n or n % 1 ~= 0 or n < 1 or n > 16 then
+                graph.maxReviewRounds = n or raw
+            else
+                graph.maxReviewRounds = n
+                if graph.reviewExhaustedTo == nil then
+                    local outgoing = {}
+                    for _, edge in ipairs(edges) do outgoing[edge.from] = true end
+                    for _, row in ipairs(steps) do
+                        if row.kind == "task" and not outgoing[row.id]
+                            and (row.exit == "open" or row.exit == "blocked") then
+                            graph.reviewExhaustedTo = row.id
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    elseif action == "review-exhausted-to" and graph.version == 3 then
+        if value == "none" or value == "" then
+            graph.reviewExhaustedTo = nil
+        elseif index(steps, value) then
+            graph.reviewExhaustedTo = value
+        else
+            return false
+        end
+        draft.gen += 1
     elseif action == "add-step" and #steps < 32 then
         draft.selected = new_step(draft, si or #steps)
+    elseif step and action == "step-exit" and graph.version == 3 then
+        local outgoing = false
+        for _, edge in ipairs(edges) do
+            if edge.from == step.id then outgoing = true break end
+        end
+        if step.kind ~= "task" or outgoing then return false end
+        if value == "none" or value == "" then
+            step.exit = nil
+        elseif value == "approved" or value == "open" or value == "blocked" then
+            step.exit = value
+        else
+            return false
+        end
+        draft.gen += 1
     elseif action == "add-next-step" and step and #steps < 32 and #edges < 96 then
         add_next_step(draft, step, si)
     elseif action == "insert-step" and edge and #steps < 32 and #edges < 96 then
@@ -261,6 +318,10 @@ function editor.apply(draft, ev)
         edge.to = inserted
         draft.selected = inserted
     elseif action == "add-edge" and step and #edges < 96 then
+        if step.exit ~= nil then
+            step.exit = nil
+            if graph.reviewExhaustedTo == step.id then graph.reviewExhaustedTo = nil end
+        end
         local target = steps[(si % #steps) + 1].id
         draft.selected = new_edge(draft, step.id, target)
     elseif action == "entry" and step then
@@ -274,6 +335,7 @@ function editor.apply(draft, ev)
             if edges[i].from == step.id or edges[i].to == step.id then table.remove(edges, i) end
         end
         if graph.entry == step.id then graph.entry = steps[1].id end
+        if graph.reviewExhaustedTo == step.id then graph.reviewExhaustedTo = nil end
         draft.selected = steps[math.min(si, #steps)].id
     elseif step and action == "step-title" then
         step.title = value
@@ -283,11 +345,19 @@ function editor.apply(draft, ev)
         step.kind = value
         step.role = nil
         if value ~= "author" then step.grade = nil end
+        if value ~= "task" then
+            step.exit = nil
+            if graph.reviewExhaustedTo == step.id then graph.reviewExhaustedTo = nil end
+        end
     elseif step and action == "role" then
         local preset = roles.by_id(value)
         if not preset then return false end
         step.kind = preset.kind
         if step.kind ~= "author" then step.grade = nil end
+        if step.kind ~= "task" then
+            step.exit = nil
+            if graph.reviewExhaustedTo == step.id then graph.reviewExhaustedTo = nil end
+        end
         step.role = if preset.default_for_kind then nil else preset.id
         if roles.is_default_instructions(step.instructions) then
             step.instructions = if preset.id == "step" then nil else preset.instructions
@@ -333,6 +403,11 @@ function editor.apply(draft, ev)
         edge.to = value
     elseif edge and action == "source" and index(steps, value) then
         edge.from = value
+        local row = steps[index(steps, value)]
+        if row and row.exit ~= nil then
+            row.exit = nil
+            if graph.reviewExhaustedTo == row.id then graph.reviewExhaustedTo = nil end
+        end
     elseif edge and action == "outcome" and table.find({ "always", "pass", "fail", "exhausted" }, value) then
         edge.outcome = value
         if value == "exhausted" then edge.maxRounds = nil end
@@ -413,9 +488,18 @@ local function sim_needed_authors(witness, rows)
     return needed
 end
 
-local function sim_replay_backup(step, author_needed, review_needed)
+local function sim_replay_backup(step, author_needed, review_needed, witness)
     if not step then return false end
-    if step.kind == "author" then return sim_wants_backup(step, author_needed) end
+    if step.kind == "author" then
+        if witness and witness.kind == "same_family" and type(witness.family) == "string"
+            and step.model and step.model.backup then
+            local primary = workflow.model_family(step.model.selector)
+            local backup = workflow.model_family(step.model.backup.selector)
+            if primary == witness.family then return false end
+            if primary ~= witness.family and backup == witness.family then return true end
+        end
+        return sim_wants_backup(step, author_needed)
+    end
     if step.kind == "review" then return sim_wants_backup(step, review_needed) end
     return false
 end
@@ -425,6 +509,7 @@ local function sim_analysis(analysis)
         ok = analysis.ok,
         complete = analysis.complete,
         status = analysis.status,
+        verdict = analysis.verdict,
         error = analysis.error,
         witness = analysis.witness,
     }
@@ -518,7 +603,7 @@ function editor.sim_replay_witness(session, graph)
     local first = rows[1]
     local start_grade = first.effective_grade or nil
     local entry = sim_find_step(graph, first.step_id)
-    local start_backup = sim_replay_backup(entry, author_needed, review_needed)
+    local start_backup = sim_replay_backup(entry, author_needed, review_needed, witness)
     local state, init_err = sim.initial({ grade = start_grade, use_backup = start_backup })
     if not state then return false, init_err end
     local history = { { state = state, transition = nil } }
@@ -526,7 +611,7 @@ function editor.sim_replay_witness(session, graph)
     for i = 2, #rows do
         local row = rows[i]
         local dest = sim_find_step(graph, row.step_id)
-        local use_backup = sim_replay_backup(dest, author_needed, review_needed)
+        local use_backup = sim_replay_backup(dest, author_needed, review_needed, witness)
         local chosen
         for _, transition in ipairs(transitions) do
             local reason = transition.reason
@@ -534,6 +619,7 @@ function editor.sim_replay_witness(session, graph)
                 and reason.edge_id == row.edge_id
                 and reason.to_step == row.step_id
                 and (reason.exhausted_on or nil) == (row.exhausted_on or nil)
+                and (row.exhausted_scope == nil or reason.exhausted_scope == row.exhausted_scope)
                 and (row.outcome == nil or transition.edge_outcome == row.outcome or reason.outcome == row.outcome)
                 and (row.effective_grade == nil or transition.grade == row.effective_grade)
                 and (row.matched_grade == nil or reason.matched_grade == row.matched_grade)
@@ -566,6 +652,19 @@ function editor.sim_replay_witness(session, graph)
     elseif witness.kind == "self_review" then
         if state.stop_reason ~= "self_review" then
             return false, "The problem path did not reach a self-review."
+        end
+    elseif witness.kind == "same_family" then
+        if state.stop_reason ~= "same_family" then
+            return false, "The problem path did not reach a same-family review."
+        end
+    elseif witness.kind == "unapproved_exit" then
+        if state.stop_reason ~= "unapproved_exit"
+            or (witness.step_id ~= nil and state.step.id ~= witness.step_id) then
+            return false, "The problem path did not reach an unapproved exit."
+        end
+    elseif witness.kind == "review_limit" then
+        if state.stop_reason ~= "review_limit" then
+            return false, "The problem path did not reach the shared review limit."
         end
     else
         return false, "This problem path cannot be replayed."

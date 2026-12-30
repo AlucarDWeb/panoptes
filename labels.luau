@@ -2,6 +2,8 @@ local harnesses = require("harnesses")
 
 local outcomes = { always = "Always", pass = "Pass", fail = "Fail", exhausted = "Out of tries" }
 local grades = { any = "Any", easy = "Easy", medium = "Medium", hard = "Hard" }
+local exits = { approved = "Approved", open = "Open", blocked = "Blocked" }
+local exit_kinds = { none = "Not set", approved = "Approved (mergeable)", open = "Open (unapproved)", blocked = "Blocked" }
 
 local function short_model(selector)
     if type(selector) ~= "string" or selector == "" then return "" end
@@ -31,6 +33,7 @@ local function step_name(step)
 end
 
 return {
-    outcomes = outcomes, grades = grades, short_model = short_model, model_line = model_line,
+    outcomes = outcomes, grades = grades, exits = exits, exit_kinds = exit_kinds,
+    short_model = short_model, model_line = model_line,
     edge_rule = edge_rule, tries_label = tries_label, step_name = step_name,
 }
