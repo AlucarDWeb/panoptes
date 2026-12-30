@@ -138,6 +138,72 @@ steps without a `model`. Read «How to run it» below the definition before you 
 }
 ```
 
+<!-- panoptes:commands: Panoptes rewrites this part at every save. Change the steps, not this text. -->
+## Commands
+
+How to start each step that has a `model`. If other text in this file says otherwise, follow this part.
+
+| Step | Harness | Command |
+|---|---|---|
+| `orchestrator` | Claude Code | `env ANTHROPIC_MODEL=claude-opus-5-6 claude --permission-mode auto --effort high` |
+| `builder` | Claude Code | `env ANTHROPIC_MODEL=claude-sonnet-5-6 claude --permission-mode auto --effort high` |
+| `gate` | omp | `omp --model opencode-go/deepseek-v4.1-flash:high` |
+| `reviewer` | Claude Code | `env ANTHROPIC_MODEL=claude-opus-5-6 claude --permission-mode dontAsk --allowedTools Read,Grep,Glob,Write --effort medium` |
+| `handoff` | omp | `omp --model opencode-go/deepseek-v4.1-flash:high` |
+
+**Subagent or tab.** Compare the step's harness with the one you are running in yourself, which your
+system prompt names.
+
+- The same one: start the step as a subagent, with your own tool, on the model in its command.
+- Another one: open the step in a Tern tab with its command, where the user can follow it.
+- Claude Code: always a Tern tab, even from Claude Code, whose subagents can't take an exact model.
+- A step that starts other steps itself: always a Tern tab, because a subagent may not be able to.
+
+Say which of the two you use before each step. Never start a step as a hidden process, with `-p` or `&`:
+the user can't see it there.
+
+**Subagent in omp.** Use your `task` tool.
+
+- `model`: all that follows `--model` in the command, effort included, such as `opencode-go/deepseek-v4.1-flash:high`.
+  The result names the model that ran: check it. omp accepts only the models that it is set up for, so
+  if it refuses this one, use a Tern tab.
+- `name`: the step's ID. `agent`: `reviewer` for a `kind: review` step, otherwise leave it out.
+- When a link returns to the step, do not start another subagent: write to `agent://<name>`.
+
+**Tern tab.** Write the step's brief to a file outside the repository. End it with: "Write your whole
+report to REPORT, then stop." Reviewers can't run commands in a tab, so put the diff in their brief.
+Then replace the words in capitals and run these from the folder where the step has to work:
+
+```bash
+# Once for each run: your Tern session, then a folder for the briefs and reports
+tern inspect --json | python3 -c 'import json, os, sys; print(*[s["id"] for s in json.load(sys.stdin)["sessions"] for t in s["tabs"] for b in t["blocks"] if str(b["id"]) == os.environ.get("TERN_PANE")])'
+mktemp -d
+
+# Open the step. It prints the number of its block. Without a session number, leave SESSION out
+tern new tab SESSION --json --cwd "$PWD" --keep-open -- COMMAND "Read BRIEF and follow it."
+tern rename BLOCK STEP
+
+# Wait for the step. This can take five minutes: give the command that long, and repeat it if it is cut off
+for i in 1 2 3 4 5 6; do
+  tern agents wait BLOCK --timeout 240 >/dev/null || { [ $? = 124 ] && echo "still working"; break; }
+  [ -s REPORT ] && { echo "done"; break; }
+  echo "no report yet"; sleep 5
+done
+
+# When a link returns to the step, use its tab again, with a new brief and a new report file. Then wait
+tern send BLOCK paste "Read BRIEF and follow it." && tern send BLOCK keys enter
+```
+
+- `done`: read the report.
+- `still working`: wait again. After half an hour, see with `tern capture BLOCK --surfaces` if it still
+  moves.
+- Only `no report yet`, or an error: read the tab with `tern capture BLOCK --surfaces`. It shows what
+  went wrong, such as a refused login or a spent quota.
+- A question in the tab, such as whether to trust the folder, is for the user, and Tern shows it to
+  them. Never answer it yourself: wait again.
+- Once no link can lead back to the step, close its tab with `tern close BLOCK`.
+<!-- /panoptes:commands -->
+
 ## How to run it
 
 **Roles.** Each step has one owner, and nobody does the work of another step.
@@ -145,7 +211,7 @@ steps without a `model`. Read «How to run it» below the definition before you 
 | Who | What they do |
 |---|---|
 | Runner: you | Start the steps, pass on results, choose the links. Do only the steps without a `model`. |
-| A step with a `model` | A new agent on exactly that `selector`, `effort` and `harness`. |
+| A step with a `model` | A new agent on exactly that `selector`, `effort` and `harness` (omp if there is none). |
 | `kind: author` (Builder) | The only one who writes code. |
 | `kind: review` (Reviewer) | Only reads. Gives a pass or fail with its findings. |
 | `kind: task` | What its `instructions` say. It leaves the code as it is, unless they say otherwise. |
@@ -156,7 +222,8 @@ them out of commits and pull requests. Then show the user this plan, with one ro
 | Step | Who does it | Model and effort |
 |---|---|---|
 
-Write "new agent" for each step with a `model` and "runner" for the others, then follow the plan.
+Write "subagent" or "Tern tab" for each step with a `model`, as «Commands» above says, and "runner"
+for the others. Then follow the plan.
 Do one step at a time, starting at `entry`, with the user's request as the input. Before each step,
 say which one starts and on which model. If you did a step that was not yours, say so and give it to
 its owner.
@@ -174,37 +241,15 @@ when the step has them, otherwise `always`. A step without links ends the workfl
 **Steps.** Follow the step's `instructions` and give it the results of the earlier steps.
 
 - In the brief, tell the agent its step and role, and that it does only that step.
-- After a review, check with `git status` that it changed nothing.
-- When a link returns to a step, resume the same agent.
-- With `separateAuthors`, a model never reviews code that it wrote, not even as a backup. A
-  Claude model is the same one in omp and in Claude Code.
+- If a step may not change the code, say so in the brief too. Afterwards check with `git status` that
+  it changed nothing, also after a review.
+- When a link returns to a step, continue with the same agent.
+- With `separateAuthors`, a model never reviews code that it wrote, not even as a backup. It is the
+  same model in every harness and from every provider.
 - `skills` are instructions to read, in `.agents/skills/<name>/SKILL.md`, before the step.
 
-**Starting an agent.** Use these commands, not a subagent tool of your own, which may run another
-model. Write the brief in a temporary file outside the repository, then run it from
-the repository folder. `$id` is a new lowercase UUID; keep it to resume. `$out` is a new file next
-to the brief for each run: it holds the step's report.
-
-```bash
-# No harness: omp
-omp -p --model "$selector" --thinking "$effort" --session-id "$id" "@$brief" </dev/null >"$out" 2>"$out.err"
-# "harness": "claude-code". $model is the selector without "anthropic/"
-claude -p --model "$model" --effort "$effort" --session-id "$id" --output-format json <"$brief" >"$out" 2>"$out.err"
-```
-
-- To resume, use `--resume="$id"` instead of `--session-id`, with the new brief.
-- Only a `kind: review` step runs without commands: add `--no-tools --tools read,grep,glob` in omp,
-  or `--permission-mode dontAsk --allowedTools "Read,Grep,Glob"` in Claude Code, and put the diff in
-  the brief.
-- Every other step must be able to run commands, also when it may not edit the code: it has to
-  reproduce, test or measure. In Claude Code add `--permission-mode auto`. If it may not edit, say so
-  in the brief and check with `git status` afterwards.
-- A step prints nothing until it ends, often for many minutes. That is normal: wait for it, and do not
-  read its streams. Then read the whole report in `$out` (in Claude Code's JSON, the `result` field)
-  and give it to the next step.
-- A nonzero exit, or `is_error` in Claude Code's JSON, means that the step did not finish.
-- Set a time limit that suits the step. If it passes, stop that process, check what it left with
-  `git status`, and resume it once; if it hangs again, stop and tell the user.
+**Starting an agent.** «Commands», above, says how to start each step that has a `model`, how to wait
+for it and how to continue it. Panoptes writes that part from the steps at every save.
 
 **When a model can't run.** If its quota is spent, run the step on the `backup` in its `model`;
 it is the same round. If there is no backup, or for any other reason, stop and tell the user.
