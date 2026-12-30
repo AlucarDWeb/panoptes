@@ -344,6 +344,8 @@ local function content(editor, state, snap, want_focus)
             stage = if draft.create then "New workflow" elseif state.convertible then "Converting" else "Editing",
             draft = draft, view = state.view, selected = draft.selected, disabled = state.busy, sim = state.sim,
             experiment = state.experiment, experiment_status = state.experiment_status, experiment_gen = state.experiment_gen or 0,
+            results_path = state.results_path, results_match_config = state.results_match_config == true,
+            results_report = state.results_report,
             skills = skills, claude_skills = claude_skills, models = models, error = state.error, want_focus = want_focus,
         })
     elseif state.importing then
@@ -364,6 +366,8 @@ local function content(editor, state, snap, want_focus)
             stage = if snap then "Read only" else "Saved",
             view = state.view, selected = state.inspect, disabled = state.busy, read_only = snap ~= nil, sim = state.sim,
             experiment = state.experiment, experiment_status = state.experiment_status, experiment_gen = state.experiment_gen or 0,
+            results_path = state.results_path, results_match_config = state.results_match_config == true,
+            results_report = state.results_report,
             skills = skills, claude_skills = claude_skills, models = models, want_focus = want_focus,
         })
     elseif state.skill then
