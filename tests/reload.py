@@ -104,6 +104,30 @@ def drafts(t, work, target):
     t.click(".pa-action-cancel-conversion")
 
 
+def lost(t, work, target):
+    """The reload comes while the write is held up, and the write never happens."""
+    before, held = target.read_bytes(), work / "held"
+    t.open_skill(SLUG)
+    t.click(".pa-action-edit")
+    select(t, "step", "step-1")
+    t.fill("step-title", TITLE)
+    t.click(".pa-action-preview")
+    t.expect(".pa-editor", "Check changes")
+    held.touch()
+    t.click(".pa-action-save")
+    until(lambda: held.read_text("utf-8") == "write", "a write that waits")
+    touch(t, work)
+    t.expect(".pa-error", "Panoptes reloaded before the save finished")
+    t.expect(".pa-editor", "Check changes", TITLE)
+    assert target.read_bytes() == before
+    held.unlink()
+    save_again = reloads(work)
+    t.click(".pa-action-save")
+    reloaded(t, work, save_again)
+    t.expect(".pa-notice", "Saved " + SLUG)
+    assert TITLE in target.read_text("utf-8")
+
+
 def scenario(delay, drive):
     with sandbox() as (work, _, env):
         # The loaded package is also the checkout, as when Panoptes edits its own skills.
@@ -118,7 +142,18 @@ def scenario(delay, drive):
         storage, reply = package / "storage.py", "    print(json.dumps(result))"
         source = storage.read_text("utf-8")
         assert source.count(reply) == 1
-        storage.write_text(source.replace(reply, f"    if result == {{}}: __import__('time').sleep({delay})\n" + reply), "utf-8")
+        source = source.replace(reply, f"    if result == {{}}: __import__('time').sleep({delay})\n" + reply)
+        # While the file "held" exists, a write says so in it and then ends without writing.
+        call, held = "        result = operate(json.load(sys.stdin))\n", str(work / "held")
+        assert source.count(call) == 1
+        storage.write_text(source.replace(call, f"""        request = json.load(sys.stdin)
+        if request["op"] in ("update", "publish") and os.path.exists({held!r}):
+            with open({held!r}, "w") as note:
+                note.write("write")
+            __import__("time").sleep(5)
+            sys.exit(1)
+        result = operate(request)
+"""), "utf-8")
         # Count real reloads, outside the watched folder.
         with (package / "host.luau").open("a", encoding="utf-8") as host:
             host.write(f"""
@@ -132,13 +167,16 @@ end)
 
 
 def main():
-    parts = sys.argv[1:] or ["saves", "early", "drafts"]
+    parts = sys.argv[1:] or ["saves", "early", "lost", "drafts"]
     if "saves" in parts:
         scenario(0, saves)
         print("Tern reload: an edited and a new workflow stay open after a save, with a notice that leaves by itself.")
     if "early" in parts:
         scenario(1.5, saves)
         print("Tern reload: the same when the reload comes before the save is confirmed.")
+    if "lost" in parts:
+        scenario(0, lambda t, work, _, target: lost(t, work, target))
+        print("Tern reload: a save that never reached the file says so, keeps the draft and works the second time.")
     if "drafts" in parts:
         scenario(0, lambda t, work, _, target: drafts(t, work, target))
         print("Tern reload: unsaved drafts, the model list and conversion text come back; a Carly request says it expired.")
