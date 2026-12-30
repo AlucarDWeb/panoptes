@@ -1170,6 +1170,120 @@
 :scope .pa-template-link { padding: 0; border: 0; background: transparent; color: var(--t3); font-family: inherit; font-size: 11px; }
 :scope .pa-template-link:not(:disabled):hover { color: var(--accent-ink); text-decoration: underline; }
 
+/* Simulator */
+:scope .pa-sim-panel { gap: 10px; }
+:scope .pa-sim-mode { background: var(--accent-tint); color: var(--accent-ink); }
+:scope .pa-sim-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+:scope .pa-sim-controls > .pa-field { flex: 1 1 140px; }
+:scope .pa-sim-controls > .pa-actions { margin-left: auto; }
+:scope .pa-button.pa-action-sim-start-backup { min-height: 32px; }
+:scope .pa-sim-stale, :scope .pa-sim-issue, :scope .pa-sim-stop {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: var(--r-card);
+    font-size: 11.5px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+:scope .pa-sim-stale { background: var(--warn-tint); color: var(--warn-ink); box-shadow: inset 0 0 0 1px var(--warn-border); }
+:scope .pa-sim-issue { background: var(--bad-tint); color: var(--bad-ink); box-shadow: inset 0 0 0 1px var(--bad-border); }
+:scope .pa-sim-issue p { margin: 0; white-space: pre-wrap; font-family: var(--mono); font-size: 11px; }
+:scope .pa-sim-stop { background: var(--fill-2); color: var(--t1); box-shadow: inset 0 0 0 1px var(--l2); font-weight: 600; }
+:scope .pa-sim-current, :scope .pa-sim-authors, :scope .pa-sim-rounds, :scope .pa-sim-transitions {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+:scope .pa-sim-current-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+:scope .pa-sim-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+:scope .pa-sim-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 8px; font-size: 12px; }
+:scope .pa-sim-rule { margin: 0; padding: 6px 8px; border-radius: 8px; background: var(--bg-3); color: var(--t2); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+:scope .pa-sim-witness, :scope .pa-sim-rounds-list { margin: 0; padding-left: 18px; font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; }
+:scope .pa-sim-witness { color: var(--t2); }
+:scope .pa-button.pa-action-sim-witness { align-self: flex-start; }
+:scope .pa-button.pa-sim-transition {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 3px;
+    padding: 8px 10px;
+    background: var(--bg-4);
+    text-align: left;
+    white-space: normal;
+    font-weight: 500;
+    box-shadow: inset 0 0 0 1px var(--l2);
+}
+:scope .pa-button.pa-sim-transition:not(:disabled):hover { background: var(--fill-2); }
+:scope .pa-sim-transition-top, :scope .pa-sim-transition-dest, :scope .pa-sim-transition-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+}
+:scope .pa-sim-transition-dest { font-size: 12px; }
+:scope .pa-sim-transition-meta { color: var(--t2); font-size: 11px; }
+:scope .pa-sim-outcome { font-size: 12px; font-weight: 700; }
+:scope .pa-sim-outcome.pa-out-always { color: var(--accent-ink); }
+:scope .pa-sim-outcome.pa-out-pass { color: var(--ok-ink); }
+:scope .pa-sim-outcome.pa-out-fail { color: var(--bad-ink); }
+:scope .pa-sim-outcome.pa-out-exhausted { color: var(--warn-ink); }
+:scope .pa-sim-badge, :scope .pa-sim-badge-backup, :scope .pa-sim-badge-hypothetical,
+:scope .pa-sim-badge-blocked, :scope .pa-sim-badge-repeat {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--fill-2);
+    color: var(--t2);
+    font-size: 9.5px;
+    font-weight: 700;
+}
+:scope .pa-sim-badge-backup, :scope .pa-sim-badge-hypothetical { background: var(--warn-tint); color: var(--warn-ink); }
+:scope .pa-sim-badge-blocked, :scope .pa-sim-badge-repeat { background: var(--bad-tint); color: var(--bad-ink); }
+:scope .pa-sim-trace { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+:scope .pa-sim-trace-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px;
+    border-radius: var(--r-ctl);
+    background: var(--bg-3);
+    box-shadow: inset 0 0 0 1px var(--l1);
+    font-size: 11.5px;
+}
+:scope .pa-sim-trace-current { box-shadow: inset 0 0 0 1px var(--accent-border); }
+:scope .pa-sim-trace-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; }
+:scope .pa-sim-trace-rule { color: var(--t2); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+:scope .pa-node-sim-path {
+    box-shadow: inset 0 0 0 2px var(--accent-border), inset 4px 0 0 var(--node-hue, var(--t3)), 0 2px 6px var(--l1);
+}
+:scope .pa-node-sim-current {
+    background-color: var(--bg-5);
+    box-shadow: inset 0 0 0 2px var(--accent), inset 5px 0 0 var(--node-hue, var(--accent)), 0 0 0 3px var(--accent-tint);
+}
+:scope .pa-node-sim-conflict {
+    background-color: var(--bad-tint);
+    box-shadow: inset 0 0 0 2px var(--bad), inset 5px 0 0 var(--bad), 0 0 0 3px var(--bad-tint);
+}
+:scope .pa-node-pill-sim-current, :scope .pa-node-pill-sim-backup, :scope .pa-node-pill-sim-conflict {
+    padding: 1px 4px;
+    font-size: 8px;
+}
+:scope .pa-node-pill-sim-current { background: var(--accent); color: var(--bg-1); }
+:scope .pa-node-pill-sim-backup { background: var(--warn-tint); color: var(--warn-ink); }
+:scope .pa-node-pill-sim-conflict { background: var(--bad); color: var(--bg-1); }
+:scope .pa-flow-focus-line.pa-focus-sim { animation: none; stroke-dasharray: none; }
+:scope .pa-flow-focus-glow.pa-focus-sim { stroke-width: 5; stroke-opacity: .18; }
+@media (max-width: 720px) {
+    :scope .pa-sim-controls > .pa-field { flex: 1 1 100%; }
+    :scope .pa-sim-controls > .pa-actions { margin-left: 0; }
+    :scope .pa-sim-panel { padding: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    :scope .pa-sim-panel, :scope .pa-sim-transition { animation: none; transition: none; }
+    :scope .pa-flow-focus-line.pa-focus-sim { animation: none; }
+}
+
 /* Motion */
 @keyframes pa-rise { from { opacity: .3; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes pa-fade { from { opacity: 0; } to { opacity: 1; } }

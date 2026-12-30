@@ -15,6 +15,11 @@ end
 local function in_work_mode(state)
     return state.edit ~= nil or state.import ~= nil or state.preview ~= nil
 end
+local function active_graph(state)
+    if state.edit then return state.edit.graph, "edit", state.edit.revision end
+    if state.skill and state.skill.graph then return state.skill.graph, "saved", 0 end
+    return nil
+end
 
 local function selected(state, op, slug)
     return {
@@ -92,6 +97,7 @@ local function reset_document(state)
     carly.clear(state)
     close_pickers(state)
     state.edit, state.preview, state.skill, state.source, state.import, state.inspect = nil, nil, nil, nil, nil, nil
+    state.sim = nil
     state.error, state.notice = nil, nil
     state.view, state.carly_open = "flow", false
 end
@@ -205,6 +211,7 @@ local function preview(state, cx)
         state.edit.revision += 1
         state.edit.template = nil
         carly.clear(state)
+        if state.sim and state.sim.source == "edit" then editor.sim_invalidate(state.sim) end
     end
     local markdown, err, graph, field, span = serialize(state)
     state.error, state.edit.prompt = err, field
@@ -280,10 +287,11 @@ tern.block.define("workflow", {
         if type(saved) ~= "table" then return state end
         if type(saved.path) == "string" then state.path = saved.path end
         if type(saved.path_gen) == "number" then state.path_gen = saved.path_gen end
-        if table.find({ "flow", "models", "settings" }, saved.view) then state.view = saved.view end
+        if table.find({ "flow", "simulate", "models", "settings" }, saved.view) then state.view = saved.view end
         for _, key in ipairs({ "checkout", "skill", "source", "edit", "preview", "sources" }) do
             if type(saved[key]) == "table" then state[key] = saved[key] end
         end
+        if editor.sim_valid(saved.sim) then state.sim = saved.sim end
         -- The page keeps typed text by itself, so it only gets the text that a reload took from it.
         if type(saved.import) == "string" then state.import, state.import_restored = saved.import, saved.import end
         state.carly_open = saved.carly_open == true
@@ -299,6 +307,16 @@ tern.block.define("workflow", {
         elseif state.edit or state.view == "models" then
             fetch_models(state, cx, false)
         end
+        if state.view == "simulate" then
+            local graph, source, revision = active_graph(state)
+            if not graph then
+                state.view = "flow"
+            elseif not state.sim or state.sim.source ~= source then
+                state.sim = editor.sim_start(graph, { source = source, revision = revision })
+            elseif source == "edit" and state.sim.revision ~= revision then
+                editor.sim_invalidate(state.sim)
+            end
+        end
         return state
     end,
     -- What a reload or a restart of Tern must not lose.
@@ -310,7 +328,7 @@ tern.block.define("workflow", {
         return {
             path = state.path, path_gen = state.path_gen, checkout = state.checkout,
             skill = state.skill, source = state.source, edit = state.edit, preview = state.preview,
-            sources = state.sources, import = state.import, inspect = state.inspect, view = state.view,
+            sources = state.sources, import = state.import, inspect = state.inspect, view = state.view, sim = state.sim,
             error = state.error, notice = state.notice, notice_until = state.notice_until, saving = state.saving,
             carly_open = state.carly_open == true,
             carly_lost = proposal == "waiting" or proposal == "ready" or proposal == "rejected" or proposal == "expired",
@@ -324,7 +342,7 @@ tern.block.define("workflow", {
             checkout = state.checkout, busy = state.busy,
             error = state.error, notice = state.notice,
             skill = state.skill, inspect = state.inspect,
-            view = state.view, carly_open = state.carly_open == true, skill_query = state.skill_query,
+            view = state.view, sim = state.sim, carly_open = state.carly_open == true, skill_query = state.skill_query,
             picker_open = state.picker_open == true,
             sources_open = state.sources_open == true,
             sources = state.sources,
@@ -416,15 +434,34 @@ tern.block.define("workflow", {
                 -- Longer: there is a path to read.
                 notify(state, cx, "Exported to " .. result.path, longest_notice)
             end)
-        elseif action == "view" and not state.preview and table.find({ "flow", "models", "settings" }, value) then
-            state.view = value
-            if state.edit then editor.apply(state.edit, { ev = "close-model-picker" }) end
-            if value == "models" then fetch_models(state, cx, false) end
+        elseif action == "view" and not state.preview and table.find({ "flow", "simulate", "models", "settings" }, value) then
+            local graph, source, revision = active_graph(state)
+            if value ~= "simulate" or graph then
+                state.view = value
+                if state.edit then editor.apply(state.edit, { ev = "close-model-picker" }) end
+                if value == "models" then fetch_models(state, cx, false) end
+                if value == "simulate" then
+                    if state.sim == nil or state.sim.source ~= source then
+                        state.sim = editor.sim_start(graph, { source = source, revision = revision })
+                    elseif source == "edit" and state.sim.revision ~= revision then
+                        editor.sim_invalidate(state.sim)
+                    end
+                end
+            end
         elseif action == "reveal" and not state.preview and (state.edit or (state.skill and state.skill.graph)) then
             -- Show a step or link from the Models or Settings view in the flowchart and its inspector.
             state.view = "flow"
             if state.edit then
-                editor.apply(state.edit, { ev = "select-node", value = value })
+                local changed, err = editor.apply(state.edit, { ev = "select-node", value = value })
+                if changed then
+                    state.edit.revision += 1
+                    state.edit.template = nil
+                    carly.clear(state)
+                    if state.sim and state.sim.source == "edit" then editor.sim_invalidate(state.sim) end
+                    state.error = nil
+                elseif err then
+                    state.error = err
+                end
             elseif has_id(state.skill.graph, value) then
                 state.inspect = value
             end
@@ -436,6 +473,8 @@ tern.block.define("workflow", {
             close_pickers(state)
             state.edit = editor.new(workflow.upgrade(state.skill.graph), state.skill.slug, { selected = state.inspect })
             state.inspect, state.error, state.notice = nil, nil, nil
+            state.sim = nil
+            if state.view == "simulate" then state.view = "flow" end
             fetch_models(state, cx, false)
         elseif action == "convert" and state.skill and state.source and state.source.block.text == "" and not state.edit and not is_snapshot(state) then
             close_pickers(state)
@@ -454,17 +493,65 @@ tern.block.define("workflow", {
             if graph then
                 state.edit = editor.new(graph, state.skill.slug)
                 state.import = nil
+                state.sim = nil
+                if state.view == "simulate" then state.view = "flow" end
                 fetch_models(state, cx, false)
             end
         elseif action == "cancel-edit" and state.edit and not state.preview then
             carly.clear(state)
             state.edit, state.error, state.carly_open = nil, nil, false
+            state.sim = nil
+            if state.view == "simulate" then state.view = "flow" end
         elseif action == "preview" and state.edit and not state.preview and not is_snapshot(state) then
             preview(state, cx)
         elseif action == "back" then
             state.preview, state.error = nil, nil
         elseif action == "save" and state.preview and not is_snapshot(state) then
             save(state, cx)
+        elseif action == "sim-exit" then
+            state.view = "flow"
+        elseif not state.preview and (action == "sim-grade" or action == "sim-toggle-backup" or action == "sim-step"
+            or action == "sim-back" or action == "sim-restart" or action == "sim-replay-witness") then
+            local graph, source, revision = active_graph(state)
+            if not graph then return end
+            local sim = state.sim
+            if action == "sim-step" then
+                if sim then editor.sim_step(sim, graph, tonumber(value)) end
+            elseif action == "sim-back" then
+                if sim then editor.sim_back(sim, graph) end
+            elseif action == "sim-restart" then
+                state.sim = editor.sim_start(graph, {
+                    source = source, revision = revision,
+                    start_grade = sim and sim.start_grade or nil,
+                    start_backup = sim and sim.start_backup == true,
+                })
+            elseif action == "sim-replay-witness" then
+                if sim then
+                    if sim.stale or (source == "edit" and sim.revision ~= revision) then
+                        sim = editor.sim_start(graph, {
+                            source = source, revision = revision,
+                            start_grade = sim.start_grade, start_backup = sim.start_backup == true,
+                        })
+                        state.sim = sim
+                    end
+                    local ok, err = editor.sim_replay_witness(sim, graph)
+                    state.error = if ok then nil else err
+                end
+            elseif action == "sim-grade" then
+                if value == "any" or value == "easy" or value == "medium" or value == "hard" then
+                    state.sim = editor.sim_start(graph, {
+                        source = source, revision = revision,
+                        start_grade = if value == "any" then nil else value,
+                        start_backup = sim and sim.start_backup == true,
+                    })
+                end
+            elseif action == "sim-toggle-backup" then
+                state.sim = editor.sim_start(graph, {
+                    source = source, revision = revision,
+                    start_grade = sim and sim.start_grade or nil,
+                    start_backup = not (sim and sim.start_backup == true),
+                })
+            end
         elseif state.edit and not state.preview and not is_snapshot(state) then
             if action == "ask-carly" then
                 carly.ask(state, cx, ev.window, if state.edit.create then "create" else "edit", state.edit.carly_brief)
@@ -472,13 +559,17 @@ tern.block.define("workflow", {
                 carly.clear(state)
             elseif action == "apply-carly" then
                 carly.apply(state)
-                if state.carly and state.carly.status == "applied" then state.edit.template = nil end
+                if state.carly and state.carly.status == "applied" then
+                    state.edit.template = nil
+                    if state.sim and state.sim.source == "edit" then editor.sim_invalidate(state.sim) end
+                end
             elseif action == "template" then
                 -- Only while the steps are untouched, so a switch never discards work.
                 local template = templates.by_id(value)
                 if not template or not state.edit.template or value == state.edit.template then return end
                 carly.clear(state)
                 start_from(state, template)
+                if state.sim and state.sim.source == "edit" then editor.sim_invalidate(state.sim) end
                 state.error = nil
             elseif action == "refresh-models" then
                 fetch_models(state, cx, true)
@@ -491,6 +582,7 @@ tern.block.define("workflow", {
                     state.edit.revision += 1
                     if action ~= "workflow-title" then state.edit.template = nil end
                     carly.clear(state)
+                    if state.sim and state.sim.source == "edit" then editor.sim_invalidate(state.sim) end
                     state.error = nil
                 elseif err then
                     state.error = err
