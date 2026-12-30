@@ -146,6 +146,20 @@ CARDS = {
         card("plan", "Plan", "example-provider/plain"), card("build", "Build", OPUS, "claude-code"),
         card("check", "Check"), card("ship", "Ship"),
     ], [link("plan", "build"), link("build", "check"), link("check", "ship")]),
+    # Only links with a retry limit lead to Repair, and one of them is its own.
+    "cards-loop": flow("Repeats itself", [card("check", "Check"), card("repair", "Repair"), card("retest", "Retest"), card("done", "Done")], [
+        link("retest", "repair", "fail", maxRounds=2), link("repair", "repair", "fail", maxRounds=2),
+        link("check", "repair", "fail", maxRounds=2), link("check", "done", "pass"), edge("check-out", "check", "done", "exhausted"),
+        link("repair", "retest", "pass"), link("repair", "done", "exhausted"),
+        link("retest", "done", "pass"), edge("retest-out", "retest", "done", "exhausted"),
+    ]),
+    # A rule on a model from an older file. Cut to fit, this label used to end inside a "·".
+    "cards-label": flow("Long label", [card("check", "Check"), card("sol", "Sol"), card("other", "Other"), card("done", "Done")], [
+        link("check", "done", "pass"), edge("check-out", "check", "done", "exhausted"),
+        link("check", "sol", "fail", when="with", author="fixture/opus-5-6", maxRounds=2),
+        link("check", "other", "fail", when="without", author="fixture/opus-5-6", maxRounds=2),
+        link("sol", "done"), link("other", "done"),
+    ]),
 }
 
 
@@ -322,6 +336,17 @@ def s5_ordinary_rows_stay_compact(t):
     assert [b[1] - a[1] for a, b in zip(boxes, boxes[1:])] == [145, 145, 133], boxes
 
 
+def s6_retry_loops_and_long_labels_are_drawn(t, downloads):
+    for slug in ("cards-loop", "cards-label"):
+        _, cards = open_cards(t, slug)
+        check_shown(cards, CARDS[slug])
+        _, wires, tips, _, _ = export_cards(t, downloads, slug)
+        assert len(wires) == len(tips) == len(CARDS[slug]["edges"]), (slug, len(wires), len(tips))
+        if slug == "cards-loop":
+            tops = [cards[name]["box"][1] for name in ("check", "repair", "retest", "done")]
+            assert tops == sorted(set(tops)), tops
+
+
 def verify_cards(t, work):
     downloads = work / "home" / "Downloads"
     t.ctl("size 1600 1800 1")
@@ -335,6 +360,8 @@ def verify_cards(t, work):
         path.unlink()
     s4_export_has_every_line(t, downloads)
     s5_ordinary_rows_stay_compact(t)
+    s6_retry_loops_and_long_labels_are_drawn(t, downloads)
+    print("Tern studio: links that repeat a step and long labels are drawn.")
     print("Tern studio: model and effort are whole on every card and in the SVG; rows grow only as far as their text.")
     return captures
 

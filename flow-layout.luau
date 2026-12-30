@@ -15,7 +15,7 @@ end
 
 local function truncate(str, max_chars)
     if #str <= max_chars then return str end
-    return str:sub(1, max_chars - 1) .. "…"
+    return str:sub(1, utf8.offset(str, 0, max_chars) - 1) .. "…" -- never inside a character
 end
 
 local function flow_edge_label(edge)
