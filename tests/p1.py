@@ -15,7 +15,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = (
     "plugin.toml", "host.luau", "window.luau", "ui.luau", "pane.css",
-    "controls.luau", "roles.luau", "harnesses.luau", "templates.luau", "svg.luau", "workflow.luau", "commands.luau", "guide.luau", "storage.luau", "storage.py", "editor.luau", "graph-ui.luau",
+    "controls.luau", "roles.luau", "harnesses.luau", "templates.luau", "svg.luau", "workflow.luau", "commands.luau", "guide.luau", "storage.luau", "storage.py", "editor.luau",
+    "labels.luau", "flow-order.luau", "flow-layout.luau", "flow-map.luau", "inspector.luau", "graph-ui.luau",
     "proposal.luau", "carly-host.luau", "carly-window.luau",
 )
 LEGACY = b"---\nname: legacy\ndescription: An existing legacy skill.\n---\n\nLegacy invocation guide.\n"

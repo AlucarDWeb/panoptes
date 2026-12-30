@@ -1,0 +1,259 @@
+local el = tern.kit.el
+local roles = require("roles")
+local controls = require("controls")
+local draw_svg = require("svg")
+local outcomes = require("labels").outcomes
+local flow_layout = require("flow-layout")
+
+local button, dispatch, short_key = controls.button, controls.send, controls.short_key
+local estimate_text_width, LINE_H = flow_layout.estimate_text_width, flow_layout.LINE_H
+
+local function svg_open(layout)
+    return string.format(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" focusable="false">',
+        layout.width, layout.height
+    )
+end
+
+local function flow_svg(layout)
+    local out = { svg_open(layout) }
+    for _, item in ipairs(layout.paths) do
+        local outcome = item.edge.outcome or "always"
+        local back = if item.back then " pa-flow-back" else ""
+        out[#out + 1] = '<path class="pa-flow-line pa-line-' .. outcome .. back .. '" d="' .. item.d .. '" fill="none"/>'
+        out[#out + 1] = '<path class="pa-flow-pulse pa-pulse-' .. outcome .. back .. '" d="' .. item.d .. '" fill="none"/>'
+        out[#out + 1] = string.format(
+            '<circle class="pa-flow-port pa-port-%s" cx="%.1f" cy="%.1f" r="3"/>',
+            outcome, item.sx, item.sy
+        )
+        out[#out + 1] = '<polygon class="pa-flow-arrow pa-arrow-' .. outcome .. '" points="' .. item.arrow .. '"/>'
+    end
+    out[#out + 1] = "</svg>"
+    return table.concat(out)
+end
+
+local function focus_svg(layout, selected, nodes)
+    local out, any = { svg_open(layout) }, false
+    for _, item in ipairs(layout.paths) do
+        local edge = item.edge
+        if selected == edge.id or (selected and nodes[selected] and edge.from == selected) then
+            any = true
+            local outcome = edge.outcome or "always"
+            local back = if item.back then " pa-flow-back" else ""
+            out[#out + 1] = '<path class="pa-flow-focus-glow pa-focus-' .. outcome .. '" d="' .. item.d .. '" fill="none"/>'
+            out[#out + 1] = '<path class="pa-flow-focus-line pa-focus-' .. outcome .. back .. '" d="' .. item.d .. '" fill="none"/>'
+            out[#out + 1] = '<polygon class="pa-flow-arrow pa-flow-arrow-focus pa-arrow-' .. outcome .. '" points="' .. item.arrow .. '"/>'
+        end
+    end
+    out[#out + 1] = "</svg>"
+    return if any then table.concat(out) else nil
+end
+
+local outcome_token = {
+    always = "--accent",
+    pass = "--ok",
+    fail = "--bad",
+    exhausted = "--warn",
+}
+
+local function edge_canvas_items(layout, selected, nodes, selectable)
+    local items = {}
+    for _, item in ipairs(layout.paths) do
+        local edge = item.edge
+        local hit = if selectable then edge.id else nil
+        local active = selected == edge.id
+        local from_selected = selected and nodes[selected] and edge.from == selected
+        local tone = outcome_token[edge.outcome or "always"] or "--accent"
+
+        -- Wide transparent hit corridor along the wire so clicking any part of a link selects it.
+        if selectable then
+            items[#items + 1] = { "path", item.d, stroke = "#00000000", width = 16, hit = hit }
+        end
+
+        local pill = item.pill
+        local label = item.label
+        if not pill and active then
+            label = "Always"
+            local pw, ph = 56, 22
+            pill = {
+                x = math.max(6, math.min(layout.width - pw - 6, item.lx - pw * 0.5)),
+                y = math.max(6, math.min(layout.height - ph - 6, item.ly - ph * 0.5)),
+                w = pw,
+                h = ph,
+            }
+        end
+
+        if pill then
+            items[#items + 1] = {
+                "rect",
+                pill.x, pill.y, pill.w, pill.h,
+                fill = if active then "--bg-6" else "--bg-4",
+                stroke = if active or from_selected then tone else "--l3",
+                width = if active then 1.8 else 1,
+                radius = 11,
+                hit = hit,
+            }
+            items[#items + 1] = {
+                "rect",
+                pill.x + 7, pill.y + 8, 6, 6,
+                fill = tone,
+                radius = 3,
+                hit = hit,
+            }
+            items[#items + 1] = {
+                "text",
+                pill.x + 17, pill.y + 14.5, label,
+                size = 10.5,
+                weight = if active then 700 else 600,
+                ink = if active then "--t1" else "--t2",
+                hit = hit,
+            }
+        elseif selectable then
+            -- Small subtle handle dot on plain unconditional wires so users know they can click it.
+            items[#items + 1] = {
+                "rect",
+                item.lx - 5, item.ly - 5, 10, 10,
+                fill = "--bg-4",
+                stroke = if from_selected then tone else "--l3",
+                width = 1.2,
+                radius = 5,
+                hit = hit,
+            }
+            items[#items + 1] = {
+                "rect",
+                item.lx - 2, item.ly - 2, 4, 4,
+                fill = tone,
+                radius = 2,
+                hit = hit,
+            }
+        end
+    end
+    return items
+end
+
+local function node(slot, step, lines, graph, selected, selectable, disabled, has_outgoing, reachable, select_action)
+    local preset = roles.of(step)
+    local classes = "pa-flow-node pa-map-step pa-kind-" .. step.kind .. " pa-role-" .. preset.id
+    if graph.entry == step.id then classes ..= " pa-node-entry" end
+    if not has_outgoing then classes ..= " pa-node-exit" end
+    if not reachable then classes ..= " pa-node-orphan" end
+    local model = step.model
+    local skills = step.skills
+    local tooltip = step.title .. " · " .. step.id .. " · " .. preset.label
+        .. (if model and model.selector ~= "" then " · " .. model.selector .. (if model.effort ~= "" then " " .. model.effort else "") else "")
+        .. (if skills and #skills > 0 then " · Skills: " .. table.concat(skills, ", ") else "")
+    local attrs = { class = classes, ["data-pa-step"] = step.id, title = tooltip }
+    if selectable then
+        attrs["aria-pressed"] = tostring(selected == step.id)
+        attrs.disabled = if disabled then "" else nil
+        attrs.on = { click = dispatch(select_action, step.id) }
+    end
+    local card = el(slot, "card", if selectable then "button" else "div", attrs)
+    local head = el(card, "head", "span", { class = "pa-node-head" })
+    el(head, "role", "span", { class = "pa-node-role", text = preset.label })
+    if graph.entry == step.id then
+        el(head, "entry", "span", { class = "pa-node-pill pa-node-pill-entry", text = "Start" })
+    elseif not has_outgoing then
+        el(head, "exit", "span", { class = "pa-node-pill pa-node-pill-exit", text = "End" })
+    end
+    if not reachable then
+        el(head, "orphan", "span", { class = "pa-node-pill pa-node-pill-orphan", text = "Not reachable" })
+    end
+    if skills and #skills > 0 then
+        el(head, "skills", "span", {
+            class = "pa-node-pill pa-node-pill-skills",
+            text = tostring(#skills) .. (if #skills == 1 then " skill" else " skills"),
+        })
+    end
+    local title = el(card, "title", "span", { class = "pa-node-title-box" })
+    el(title, "text", "span", { class = "pa-node-title", text = if step.title == "" then "Untitled step" else step.title })
+    local meta = el(card, "meta", "span", { class = "pa-node-meta" })
+    el(meta, "id", "code", { class = "pa-node-id", text = step.id })
+    for i, line in ipairs(lines) do
+        el(meta, "model-" .. i, "span", { class = "pa-node-model", text = line })
+    end
+end
+
+local function legend(heading, graph)
+    local seen = {}
+    for _, edge in ipairs(graph.edges) do seen[edge.outcome or "always"] = true end
+    local count = 0
+    for _ in pairs(seen) do count += 1 end
+    if count == 0 then return end
+    local bar = el(heading, "legend", "div", { class = "pa-flow-legend", ["aria-hidden"] = "true" })
+    for _, key in ipairs({ "always", "pass", "fail", "exhausted" }) do
+        if seen[key] then
+            local item = el(bar, key, "span", { class = "pa-legend-item" })
+            el(item, "dot", "span", { class = "pa-edge-dot pa-out-" .. key })
+            el(item, "text", "span", { text = outcomes[key] })
+        end
+    end
+end
+
+local function map(parent, graph, nodes, outgoing, layout, selected, action, disabled, can_add)
+    local selectable = action ~= nil
+    local board = el(parent, "map", "section", { class = "pa-board pa-map", ["aria-label"] = "Workflow graph" })
+    local heading = el(board, "heading", "div", { class = "pa-board-heading" })
+    local caption = el(heading, "caption", "div", { class = "pa-map-caption" })
+    local steps = #graph.steps .. (if #graph.steps == 1 then " step" else " steps")
+    local count = #graph.edges .. (if #graph.edges == 1 then " link" else " links")
+    el(caption, "title", "h2", { class = "pa-graph-title", text = if graph.title == "" then "Untitled workflow" else graph.title })
+    el(caption, "kicker", "div", { class = "pa-kicker", text = steps .. " · " .. count })
+    local right_head = el(heading, "meta", "div", { class = "pa-map-meta" })
+    legend(right_head, graph)
+    if selectable then
+        el(right_head, "export", "button", {
+            class = "pa-button pa-action-export-svg", text = "Export SVG", title = "Save this flowchart as an SVG in your Downloads folder",
+            disabled = if disabled then "" else nil,
+            on = {
+                click = function(ui, ev)
+                    ui.send(ev.key, "export-svg", draw_svg(graph, layout, nodes, outgoing, {
+                        outcomes = outcomes, text_width = estimate_text_width, line_h = LINE_H,
+                    }))
+                end,
+            },
+        })
+    end
+    if can_add then
+        button(right_head, "add-step", "+ Add step", "add-step", nil, disabled or #graph.steps >= 32)
+    elseif selectable then
+        el(right_head, "hint", "span", { class = "pa-kicker pa-map-hint", text = "Click a step or link to inspect" })
+    end
+
+    local scroll = el(board, "scroll", "div", { class = "pa-flow-scroll" })
+    local stage_classes = "pa-flow-canvas pa-cols-" .. layout.cols
+        .. " pa-bl-" .. layout.back_lanes .. " pa-sl-" .. layout.right_lanes
+    local canvas = el(scroll, "canvas", "div", { class = stage_classes })
+    el(canvas, "links", "div", { class = "pa-flow-links", ["aria-hidden"] = "true", svg = flow_svg(layout) })
+    local focus = focus_svg(layout, selected, nodes)
+    if focus then
+        el(canvas, "focus", "div", { class = "pa-flow-focus", ["aria-hidden"] = "true", svg = focus })
+    end
+    local label_props = {
+        class = if selectable then "pa-flow-labels pa-flow-labels-interactive" else "pa-flow-labels",
+        canvas = edge_canvas_items(layout, selected, nodes, selectable),
+    }
+    if selectable and not disabled then
+        label_props.on = {
+            hit = function(ui, ev)
+                if ev.value and ev.value ~= "" then ui.send(ev.key, action, ev.value) end
+            end,
+        }
+    end
+    el(canvas, "labels", "div", label_props)
+
+    local grid = el(canvas, "grid", "div", { class = "pa-flow-grid", role = "group", ["aria-label"] = "Workflow steps" })
+    for _, step in ipairs(graph.steps) do
+        local slot_box = layout.slots[step.id]
+        if slot_box then
+            local slot = el(grid, short_key(step.id), "div", {
+                class = "pa-flow-slot pa-r" .. slot_box.row .. " " .. slot_box.col_class,
+                motion = { flip = 240 },
+            })
+            node(slot, step, slot_box.lines, graph, selected, selectable, disabled, #outgoing[step.id] > 0,
+                layout.reachable[step.id] == true, action)
+        end
+    end
+end
+
+return map

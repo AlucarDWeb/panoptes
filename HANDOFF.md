@@ -16,9 +16,10 @@ Phases 1–5 below are done in the uncommitted working tree. Sections 2–3 are 
 - **Decisions by complexity**: links carry `grade` (`easy`/`medium`/`hard`) and Builders may too; see P2 in `PLAN.md`. `workflow.use_grades` converts old `when`/`author` rules. `tests/grades.py` covers this and ID renaming.
 - **Metis factory skill**: agents read each binding from the frozen workflow block (roles by `role`, builders by `grade`, reviewers by the complexity links of `review-route`). `resolve-model.py` was removed on 2026-12-27; older mentions of it below are history.
 - **Intelligence scores** (`IQ 61`) come from the `int` field in omp's private `~/.omp/agent/models.db`, opened read-only: `omp models --json` leaves them out. If omp changes that cache, the scores disappear and nothing else breaks.
-- **Export SVG** (Flow heading, for saved workflows, read-only snapshots and drafts): `svg.luau` redraws the shared layout as a standalone file with fixed light and dark colours. `storage.py` `export_svg` writes it to the Downloads folder as `<slug>.svg`, then `-2`, `-3`…; it never replaces a file and never writes to the repository. A change to the cards in `graph-ui.luau` needs the same change in `svg.luau`. The model lines and card boxes are already shared: see «Flowchart cards».
+- **Export SVG** (Flow heading, for saved workflows, read-only snapshots and drafts): `svg.luau` redraws the shared layout as a standalone file with fixed light and dark colours. `storage.py` `export_svg` writes it to the Downloads folder as `<slug>.svg`, then `-2`, `-3`…; it never replaces a file and never writes to the repository. A change to the cards in `flow-map.luau` needs the same change in `svg.luau`. The model lines and card boxes are already shared: see «Flowchart cards».
 - **Test polling**: `until` in `tests/p1.py` polls every 100 ms. At 30 ms the queries starve headless Tern's own `docs:edit`/`docs:save`, and saves appear to hang.
 - **Clicks in tests**: `wait MS` moves only the app's clock. After a click, poll or leave real time (10 ms was enough even with Pi's 461 models), or you read the page from before. A click sent while the page is still moving, for example because an error bar has just gone, hits what is beside its target: wait for the bar to go first, as `type_model` in `tests/harness.py` does.
+- **The page has 50 ms for each call, compiling included.** Tern's manual says that compiling a module does not count, but for a pane it does (measured on 2026-12-30 with Tern 1.0.7). One `graph-ui.luau` of 92 KB took 28 of about 37 ms on an idle machine, so the pane failed as soon as it ran a third slower. Now `load_graph` in `ui.luau` requires one module per timer call, in the order of `parts`: `labels`, `flow-order`, `flow-layout`, `flow-map`, `inspector`, `graph-ui`. A new page module goes in `parts` after those it needs, in `plugin.toml` and in `PACKAGE` in `tests/p1.py`. Keep each under about 35 KB; `flow-layout` and `inspector` are the slowest, around 10 ms. `tests/start.py` opens the pane in one Tern at half speed. It holds at 40% of the processor; below 30% it can still fail.
 - **Run at most three or four suites at once.** On a saturated machine Tern reports `UI initialization exceeded 50ms` when opening the pane. Measured with eight Terns: 5.4% of opens before the overhaul, 7.8% after; 0 of 470 for both on an otherwise idle machine. On 2026-12-29, 1 of about 500 with eight Terns, both without and with the choice of harness. A suite that cannot find `#pa-path` right after the start usually met this: run it again alone.
 
 ---
@@ -42,6 +43,7 @@ Phases 1–5 below are done in the uncommitted working tree. Sections 2–3 are 
   - `python3 -B tests/studio.py` (added by the overhaul)
   - `python3 -B tests/reload.py` (real reloads: saves inside the loaded plugin folder, drafts, conversion)
   - `python3 -B tests/harness.py` (omp, Pi and Claude Code in the picker) and `python3 -B tests/commands.py` (the commands written in the skill)
+  - `python3 -B tests/start.py` (the pane opens in a Tern at half speed)
 
 ### Non-Negotiable Invariants (Preserve Across Overhaul)
 1. **Security & filesystem safety**: Never weaken `storage.py` symlink/path/revision/common-git-dir/snapshot guards, `window.luau` native-editor conflict check, or `panoptes-save://` explicit human-save gating.
@@ -160,7 +162,9 @@ Observed across all 6 screens (`Welcome`, `Saved`, `Edit top`, `Edit scrolled`, 
 | `storage.py` | Safe filesystem ops, Git `sources`/`select-source`/snapshots, `omp models --json` (`op="models"`), skill discovery (add lightweight `panoptes-workflow` detection for picker grouping) |
 | `host.luau` | Block state, event routing, view tab state (`flow` / `models` / `settings`), Carly drawer toggle, async model loading, snapshot read-only enforcement |
 | `ui.luau` | Single unified top bar, repo/worktree & grouped workflow popovers, view switcher, unified studio (removing v1 `Draft`), top Carly drawer, preview/diff screen |
-| `graph-ui.luau` | Sugiyama branching flowchart, `Models` table view, `Settings` view, streamlined step/link inspector, logged-in model picker + effort pills |
+| `graph-ui.luau` | The `Flow`, `Models` and `Settings` views of one workflow |
+| `flow-order.luau`, `flow-layout.luau`, `flow-map.luau` | Flowchart: row and place of each step; pixels, wires and labels; drawing |
+| `inspector.luau`, `labels.luau` | Step and link inspector with the model picker and effort pills; shared wording |
 | `editor.luau` | Pure draft mutations (`add-next-step`, `pick-model`, `pick-effort`, `role`, `skills`, etc.); remove unused `move-step` if no longer exposed |
 | `roles.luau` | 8 role presets, default instructions, skill/model hints |
 | `workflow.luau` | Schema parse/validate/serialize, self-review reachability witness (`separateAuthors`), v1→v2 upgrade |
@@ -241,8 +245,8 @@ Observed across all 6 screens (`Welcome`, `Saved`, `Edit top`, `Edit scrolled`, 
 
 ## Flowchart cards
 
-- The step ID and the model are on separate lines. The model line (harness · short name · effort) is never cut: `wrap` in `graph-ui.luau` splits it, and the pane and the SVG export draw the same `box.lines`. A long step ID or title can still be shortened.
-- A row is as tall as its longest model line needs. `CARD_H` (81) and `LINE_H` (12) in `graph-ui.luau` add up the fixed heights in `pane.css`: change both together. Tern ignores inline `style` attributes.
+- The step ID and the model are on separate lines. The model line (harness · short name · effort) is never cut: `wrap` in `flow-layout.luau` splits it, and the pane and the SVG export draw the same `box.lines`. A long step ID or title can still be shortened.
+- A row is as tall as its longest model line needs. `CARD_H` (81) and `LINE_H` (12) in `flow-layout.luau` add up the fixed heights in `pane.css`: change both together. Tern ignores inline `style` attributes.
 - Done on 2026-12-27 with the `panoptes-dev` workflow: Sonnet built it, DeepSeek ran the gate, Opus reviewed; both passed the first time. The tests are the five `s1_`…`s5_` functions in `tests/studio.py`.
 - Known and accepted: wrapping assumes that a mono character is at most 0.62 of the font size, so a wider font could overflow; the last line can start with "·"; a wide link label beside a very tall row may be partly covered by a card; `check_wires` accepts a wire that ends on any card, not only on its own.
 - `cd` in this user's zsh runs `eza` (`chpwd` in `.zshrc`), which hung in Claude Code's shell. Tell agents not to use `cd`. It may also explain the nested `claude -p` that hung in «Run guide and first own workflow»; not verified.
