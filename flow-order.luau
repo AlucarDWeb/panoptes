@@ -16,9 +16,10 @@ local function order_graph(graph, nodes, outgoing)
 
     -- 1. Reachability from entry (over all edges) + unbounded-first DFS so bounded retry/correction
     -- loops (maxRounds) never invert the forward execution order of the DAG.
-    local reachable = {}
+    local reachable, rq = {}, {}
     if nodes[graph.entry] then
-        local rq, rh = { graph.entry }, 1
+        local rh = 1
+        rq[1] = graph.entry
         reachable[graph.entry] = true
         while rh <= #rq do
             local cur = rq[rh]
@@ -71,14 +72,26 @@ local function order_graph(graph, nodes, outgoing)
         indeg[step.id] = 0
         fwd_out[step.id] = {}
     end
-    for _, edge in ipairs(graph.edges) do
-        if not back_edge[edge.id] and nodes[edge.from] and nodes[edge.to]
-            and reachable[edge.from] and reachable[edge.to] then
-            if edge.maxRounds and (edge.to == graph.entry or unbounded_in[edge.to]) then
-                back_edge[edge.id] = true
-            else
-                table.insert(fwd_out[edge.from], edge.to)
-                indeg[edge.to] += 1
+    local function leads_to(from, to, seen)
+        if from == to then return true end
+        if seen[from] then return false end
+        seen[from] = true
+        for _, id in ipairs(fwd_out[from]) do
+            if leads_to(id, to, seen) then return true end
+        end
+        return false
+    end
+    -- Bounded edges come second, from the entry outwards: one that would close a loop goes back.
+    for _, bounded in ipairs({ false, true }) do
+        for _, id in ipairs(rq) do
+            for _, edge in ipairs(outgoing[id]) do
+                if back_edge[edge.id] or (edge.maxRounds ~= nil) ~= bounded then continue end
+                if bounded and (edge.to == graph.entry or unbounded_in[edge.to] or leads_to(edge.to, id, {})) then
+                    back_edge[edge.id] = true
+                else
+                    table.insert(fwd_out[id], edge.to)
+                    indeg[edge.to] += 1
+                end
             end
         end
     end
