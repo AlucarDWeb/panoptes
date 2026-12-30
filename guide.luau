@@ -31,8 +31,8 @@ when the step has them, otherwise `always`. A step without links ends the workfl
   first two failures go back; the third takes the `exhausted` link. `unlimited` goes back until
   the step passes.
 - Links with a `grade` go by the complexity of the work: `easy`, `medium` or `hard`. If there is
-  no link for it, take the next one up. The complexity never goes down, and a builder with a
-  `grade` raises it to at least that one.
+  no link for it, take the next one up. Once set by a graded link or a builder, the complexity
+  never goes down, and a builder with a `grade` raises it to at least that one.
 
 **Steps.** Follow the step's `instructions` and give it the results of the earlier steps.
 
@@ -40,7 +40,8 @@ when the step has them, otherwise `always`. A step without links ends the workfl
 - If a step may not change the code, say so in the brief too. Afterwards check with `git status` that
   it changed nothing, also after a review.
 - When a link returns to a step, continue with the same agent.
-- With `separateAuthors`, a model never reviews code that it wrote, not even as a backup. It is the
+- With `separateAuthors`, a model never reviews code that it wrote, not even as a backup: a
+  builder's backup counts as an author, and a reviewer's backup counts as a reviewer. It is the
   same model in every harness and from every provider.
 - `skills` are instructions to read, in `.agents/skills/<name>/SKILL.md`, before the step.
 
