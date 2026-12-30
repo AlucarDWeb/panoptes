@@ -116,11 +116,33 @@ local function add_slug(list, slug)
     table.sort(list)
 end
 
+local function tag_graph(graph)
+    if type(graph) ~= "table" then return end
+    if type(graph.steps) == "table" then tern.json.array(graph.steps) end
+    if type(graph.edges) == "table" then tern.json.array(graph.edges) end
+    if type(graph.groups) == "table" then
+        tern.json.array(graph.groups)
+        for _, group in ipairs(graph.groups) do
+            if type(group) ~= "table" then continue end
+            if type(group.exclusive) == "table" then tern.json.array(group.exclusive) end
+            if type(group.branches) == "table" then
+                tern.json.array(group.branches)
+                for _, branch in ipairs(group.branches) do
+                    if type(branch) == "table" and type(branch.steps) == "table" then
+                        tern.json.array(branch.steps)
+                    end
+                end
+            end
+        end
+    end
+end
+
 -- Replace the whole draft with a starting point. Details typed by hand stay.
 local function start_from(state, template)
     local old = state.edit
     local before = templates.by_id(old.template)
     local graph = template.graph()
+    tag_graph(graph)
     if old.graph.title ~= before.graph().title then graph.title = old.graph.title end
     local draft = editor.new(graph, if old.slug == before.slug then template.slug else old.slug, {
         create = true, carly_brief = old.carly_brief,
@@ -274,12 +296,6 @@ tern.on("message", function(ev)
     end
     return { error = "Unexpected Panoptes save response." }
 end)
-
-local function tag_graph(graph)
-    if type(graph) ~= "table" then return end
-    if type(graph.steps) == "table" then tern.json.array(graph.steps) end
-    if type(graph.edges) == "table" then tern.json.array(graph.edges) end
-end
 
 tern.block.define("workflow", {
     init = function(cx, args, saved)
