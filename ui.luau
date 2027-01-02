@@ -153,6 +153,23 @@ local function error_banner(parent, message)
     end
 end
 
+-- The step after a save: nothing goes to GitHub without a click here.
+local function pull_request(parent, pull, disabled)
+    local bar = el(parent, "pull", "section", { class = "pa-pull", ["aria-label"] = "Pull request" })
+    el(bar, "text", "strong", {
+        role = "status",
+        text = if not pull.url then "Create a pull request on GitHub for this workflow?"
+            else "Pull request #" .. pull.url:match("%d*$") .. (if pull.created then " created" else " updated"),
+    })
+    local actions = el(bar, "actions", "div", { class = "pa-actions" })
+    button(actions, "dismiss", if pull.url then "Close" else "Not now", "dismiss-pull", nil, disabled)
+    if pull.url then
+        button(actions, "open", "Open on GitHub", "open-pull", nil, disabled, true)
+    else
+        button(actions, "create", "Create pull request", "create-pull", nil, disabled, true)
+    end
+end
+
 local proposal_status = {
     waiting = "Sent. Editing the draft cancels it.",
     ready = "Valid. Nothing changed yet.",
@@ -395,6 +412,7 @@ local function render(ui, state)
         -- A missing short name or description is explained beside its own field.
         if state.error and not (draft and draft.prompt) then error_banner(page, state.error) end
         if state.notice then el(page, "notice", "div", { class = "pa-notice", role = "status", text = state.notice }) end
+        if state.pull and not state.edit then pull_request(page, state.pull, state.busy) end
 
         local in_flow = (state.view == "flow" or state.view == "simulate")
             and not state.preview and (draft or (state.skill and state.skill.graph))

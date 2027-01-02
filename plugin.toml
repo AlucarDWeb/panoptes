@@ -1,7 +1,7 @@
 schema = 1
 id = "panoptes"
 name = "Panoptes"
-version = "0.1.1"
+version = "0.1.2"
 description = "Edit and validate workflow skills in a local checkout."
 icon = "workflow"
 host = "host.luau"

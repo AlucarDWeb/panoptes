@@ -32,12 +32,15 @@ EXPERIMENT_FILES = frozenset({
 })
 WRITE_EXPERIMENT = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 GIT_BUDGET = 8.0
+PULL_BUDGET = 60.0  # it talks to GitHub; storage.luau waits a little longer
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 ZERO_OID_RE = re.compile(r"0{40}|0{64}")
 SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SKILL = "SKILL.md"
 MARKER = "Panoptes new skill\n"
 FENCE_RE = re.compile(rb" {0,3}(`{3,}|~{3,})(.*)")
+# shortcut: only github.com by name; SSH aliases and GitHub Enterprise need gh to resolve the host.
+GITHUB_RE = re.compile(r"(?:(?:https|ssh)://)?(?:[^@/\s]+@)?github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?", re.I)
 
 
 class Refused(Exception):
@@ -228,17 +231,17 @@ def fd_cwd(root):
     raise Refused("Cannot anchor Git to the selected folder on this platform.")
 
 
-def git(root, *args, deadline=None, stdin=b""):
+def git(root, *args, deadline=None, stdin=b"", env=None):
     remaining = GIT_BUDGET if deadline is None else (deadline - time.monotonic())
     if remaining <= 0:
-        raise Refused("Git timed out while reading repository sources.")
+        raise Refused("Git timed out.")
     cmd = ["git", "--no-replace-objects", "--no-optional-locks", "-c", "core.fsmonitor=false", *args]
     try:
         proc = subprocess.run(
             cmd,
             cwd=fd_cwd(root),
             pass_fds=(root,),
-            env=git_env(),
+            env={**git_env(), **(env or {})},
             input=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -248,7 +251,7 @@ def git(root, *args, deadline=None, stdin=b""):
     except FileNotFoundError:
         raise Refused("Git is not available.") from None
     except subprocess.TimeoutExpired:
-        raise Refused("Git timed out while reading repository sources.") from None
+        raise Refused("Git timed out.") from None
     if proc.returncode != 0:
         detail = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()
         msg = detail[0] if detail else f"exit {proc.returncode}"
@@ -891,6 +894,95 @@ def operate(request):
     return checkout_operation(request)
 
 
+def gh(*args, deadline):
+    binary = program("gh")
+    if not binary:
+        raise Refused("Pull requests need the GitHub CLI. Install gh, then run: gh auth login")
+    try:
+        proc = subprocess.run(
+            [binary, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=max(deadline - time.monotonic(), 0),
+            env={**os.environ, "GH_PROMPT_DISABLED": "1"},
+            cwd="/",
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise Refused("GitHub did not answer in time.") from None
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()
+        raise Refused(f"GitHub: {detail[0] if detail else f'exit {proc.returncode}'}")
+    return proc.stdout.decode("utf-8")
+
+
+def pull_target(root, slug, deadline):
+    """The GitHub repository that can take this workflow. None for other hosts, odd folder names and files Git ignores."""
+    if not valid_slug(slug):
+        return None
+    with contextlib.suppress(Refused, UnicodeError):
+        origin = git(root, "config", "--get", "remote.origin.url", deadline=deadline).decode("utf-8").strip()
+        ignored = git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--",
+                      f".agents/skills/{slug}/{SKILL}", deadline=deadline)
+        if (match := GITHUB_RE.fullmatch(origin)) and not ignored:
+            return "github.com/" + match[1]
+    return None
+
+
+def pull_request(root, slug, data, before):
+    """Propose the saved file on GitHub, in one pull request per workflow. The checkout's branch, index and files stay as they are."""
+    deadline = time.monotonic() + PULL_BUDGET
+
+    def run(*args, **more):
+        return git(root, *args, deadline=deadline, **more).decode("utf-8").strip()
+
+    repo = pull_target(root, slug, deadline)
+    if repo is None:
+        raise Refused("This workflow cannot go in a GitHub pull request.")
+    path, branch = f".agents/skills/{slug}/{SKILL}", f"panoptes/{slug}"
+    sent = f"refs/worktree/{branch}"  # the last commit this folder sent
+    base = json.loads(gh("repo", "view", repo, "--json", "defaultBranchRef", deadline=deadline))["defaultBranchRef"]["name"]
+    pulls = json.loads(gh("pr", "list", "--repo", repo, "--head", branch,
+                          "--json", "number,url,headRefOid,isCrossRepository", deadline=deadline))
+    pull = next((item for item in pulls if not item["isCrossRepository"]), None)
+    if pull:
+        parent = pull["headRefOid"]
+        if run("for-each-ref", "--format=%(objectname)", sent) != parent:
+            raise Refused(f"Pull request #{pull['number']} has changes that this folder does not have. Merge or close it first.")
+    else:
+        tip = f"refs/remotes/origin/{base}"
+        run("fetch", "--quiet", "--no-tags", "origin", f"+refs/heads/{base}:{tip}")
+        # Start from the newest base only if this edit did. Otherwise start where this branch left it:
+        # GitHub then merges what changed there since, or reports a conflict, and nothing is undone.
+        known = run("ls-tree", tip, "--", path) and hashlib.sha256(
+            git(root, "cat-file", "blob", f"{tip}:{path}", deadline=deadline)).hexdigest()
+        parent = run("rev-parse", tip) if known == before else run("merge-base", "HEAD", tip)
+
+    old = run("ls-tree", parent, "--", path)
+    blob = run("hash-object", "-w", "--stdin", "--path", path, stdin=data)
+    with tempfile.TemporaryDirectory(prefix="panoptes-") as scratch:
+        index = {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
+        run("read-tree", parent, env=index)
+        mode = "100755" if old.startswith("100755") else "100644"
+        run("update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}", env=index)
+        tree = run("write-tree", env=index)
+    if tree == run("rev-parse", parent + "^{tree}"):
+        if not pull:
+            raise Refused(f"Nothing to propose: this workflow has no changes compared with {base}.")
+        return {"url": pull["url"], "created": False}
+    title = f"chore(skills): {'update' if old else 'add'} {slug} workflow"
+    commit = run("commit-tree", tree, "-p", parent, "-m", title)
+    # Without an open pull request, whatever is left on this branch is from one that is closed.
+    run("push", "--quiet", *([] if pull else ["--force"]), "origin", f"{commit}:refs/heads/{branch}")
+    run("update-ref", sent, commit)
+    if pull:
+        return {"url": pull["url"], "created": False}
+    body = f"{'Updates' if old else 'Adds'} the `{slug}` workflow in `{path}`."
+    url = gh("pr", "create", "--repo", repo, "--head", branch, "--base", base, "--title", title, "--body", body, deadline=deadline)
+    return {"url": url.strip().splitlines()[-1], "created": True}
+
+
 def checkout_operation(request, data=None):
     op = request["op"]
     deadline = time.monotonic() + GIT_BUDGET
@@ -898,7 +990,7 @@ def checkout_operation(request, data=None):
     slug = request.get("slug", "")
     if op in ("check", "publish") and not valid_slug(slug):
         raise Refused("Invalid workflow name.")
-    editing = op in ("check-update", "update")
+    editing = op in ("check-update", "update", "pull-request")  # each works on the version the person saw
     if (op == "read" or editing) and not leaf(slug):
         raise Refused("Invalid workflow folder.")
     revision = request.get("revision")
@@ -956,7 +1048,11 @@ def checkout_operation(request, data=None):
                             fcntl.flock(skill, fcntl.LOCK_EX)
                         current, checked_revision, mode = snapshot(skill, revision if editing else None)
                         if op == "read":
-                            return {"markdown": current.decode("utf-8"), "revision": checked_revision}
+                            return {"markdown": current.decode("utf-8"), "revision": checked_revision,
+                                    "proposable": pull_target(root, slug, deadline) is not None}
+                        if op == "pull-request":
+                            # A revision ends with the digest of the file; a new workflow had none before.
+                            return pull_request(root, slug, current, (request.get("before") or "").rpartition(":")[2])
                         start, end, old, new = edit_plan(request, current, data)
                         if op == "check-update":
                             return preview_update(slug, old, new, current.count(b"\n", 0, start))

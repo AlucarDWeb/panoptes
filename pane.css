@@ -261,6 +261,20 @@
 :scope .pa-notice { box-shadow: inset 0 0 0 1px var(--ok-border); }
 :scope .pa-notice::before { content: "✓"; margin-right: 6px; font-weight: 700; }
 :scope .pa-error strong { display: block; font-weight: 650; }
+:scope .pa-pull {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 7px 8px 7px 12px;
+    border-radius: var(--r-card);
+    background: var(--accent-tint);
+    box-shadow: inset 0 0 0 1px var(--l1);
+    animation: pa-fade 180ms ease-out both;
+}
+:scope .pa-pull strong { font-weight: 650; }
 :scope .pa-trace {
     max-height: 11rem;
     overflow: auto;
@@ -1473,7 +1487,7 @@
     :scope .pa-results-actions { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
-    :scope .pa-error, :scope .pa-notice, :scope .pa-document, :scope .pa-carly-review, :scope .pa-conversion-form, :scope .pa-inspector, :scope .pa-flow-pulse, :scope .pa-flow-focus { animation: none; }
+    :scope .pa-error, :scope .pa-notice, :scope .pa-pull, :scope .pa-document, :scope .pa-carly-review, :scope .pa-conversion-form, :scope .pa-inspector, :scope .pa-flow-pulse, :scope .pa-flow-focus { animation: none; }
     :scope .pa-flow-pulse, :scope .pa-empty-wire::after { animation: none; display: none; }
     :scope .pa-flow-focus-line { animation: none; }
     :scope .pa-field input, :scope .pa-field textarea, :scope .pa-button, :scope .pa-flow-node { transition: none; }
