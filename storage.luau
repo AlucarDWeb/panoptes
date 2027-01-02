@@ -4,7 +4,7 @@ return function(request, done)
     local ok, err = pcall(function()
         tern.process.run({ "python3", "-I", tern.plugin.dir .. "/storage.py" }, {
             stdin = tern.json.encode(request),
-            timeout_ms = 10000,
+            timeout_ms = if request.op == "pull-request" then 70000 else 10000,
         }, function(result, cx)
             if result.status ~= 0 then
                 done(nil, if result.timed_out then "Storage operation timed out."

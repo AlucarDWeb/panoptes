@@ -99,6 +99,7 @@ local function reset_document(state)
     carly.clear(state)
     close_pickers(state)
     state.edit, state.preview, state.skill, state.source, state.import, state.inspect = nil, nil, nil, nil, nil, nil
+    state.pull = nil
     state.sim = nil
     state.error, state.notice = nil, nil
     state.experiment, state.experiment_status, state.experiment_gen = nil, nil, 0
@@ -263,7 +264,8 @@ local function has_id(graph, id)
     return false
 end
 
-local function open_skill(state, cx, slug)
+-- pull: what to ask about a pull request once the file is open; only after a save.
+local function open_skill(state, cx, slug, pull)
     reset_document(state)
     run(state, cx, selected(state, "read", slug), function(result)
         local graph, err, block = workflow.parse(result.markdown)
@@ -275,13 +277,15 @@ local function open_skill(state, cx, slug)
             local span = block or (not err and workflow.valid_slug(slug) and workflow.insertion(result.markdown))
             if span then state.source = { revision = result.revision, block = span } end
         end
+        if result.proposable then state.pull = pull end
     end)
 end
 
-local function saved_as(state, cx, slug)
+-- before: the revision that the save replaced; nil for a new workflow.
+local function saved_as(state, cx, slug, before)
     add_slug(state.checkout.skills, slug)
     add_slug(state.checkout.workflow_slugs, slug)
-    open_skill(state, cx, slug)
+    open_skill(state, cx, slug, { before = before })
     notify(state, cx, "Saved " .. slug, 5000)
 end
 
@@ -292,7 +296,7 @@ local function resume_save(state, cx, saving)
         state.busy = false
         local function plain(text) return (text:gsub("\r\n", "\n")) end
         if not err and plain(result.markdown):find(plain(saving.markdown), 1, true) then
-            saved_as(state, cx, saving.slug)
+            saved_as(state, cx, saving.slug, saving.before)
         else
             state.saving = nil
             state.error = "Panoptes reloaded before the save finished. Check the changes and save again."
@@ -359,7 +363,7 @@ local function save(state, cx)
     serial += 1
     local key = tostring(cx.pane) .. "/" .. tostring(serial)
     state.busy, state.error = true, nil
-    state.saving = { slug = request.slug, markdown = markdown }
+    state.saving = { slug = request.slug, markdown = markdown, before = request.revision }
     requests[key] = { state = state, cx = cx, request = request }
     -- Only a Save click can issue a request. The link carries no path or document text.
     cx:open("panoptes-save://request/" .. key)
@@ -392,7 +396,7 @@ tern.on("message", function(ev)
             state.saving, state.error = nil, data.error
             cx:render()
         else
-            saved_as(state, cx, pending.request.slug)
+            saved_as(state, cx, pending.request.slug, pending.request.revision)
         end
         return { completed = true }
     end
@@ -406,7 +410,7 @@ tern.block.define("workflow", {
         if type(saved.path) == "string" then state.path = saved.path end
         if type(saved.path_gen) == "number" then state.path_gen = saved.path_gen end
         if table.find({ "flow", "simulate", "models", "settings", "experiment" }, saved.view) then state.view = saved.view end
-        for _, key in ipairs({ "checkout", "skill", "source", "edit", "preview", "sources" }) do
+        for _, key in ipairs({ "checkout", "skill", "source", "edit", "preview", "sources", "pull" }) do
             if type(saved[key]) == "table" then state[key] = saved[key] end
         end
         if experiment.draft_valid(saved.experiment) then state.experiment = saved.experiment end
@@ -453,7 +457,7 @@ tern.block.define("workflow", {
         tag_graph(state.preview and state.preview.graph)
         return {
             path = state.path, path_gen = state.path_gen, checkout = state.checkout,
-            skill = state.skill, source = state.source, edit = state.edit, preview = state.preview,
+            skill = state.skill, source = state.source, edit = state.edit, preview = state.preview, pull = state.pull,
             sources = state.sources, import = state.import, inspect = state.inspect, view = state.view, sim = state.sim,
             experiment = tag_experiment(state.experiment), experiment_gen = state.experiment_gen or 0,
             results_path = state.results_path or "", results_match_config = state.results_match_config == true,
@@ -471,7 +475,7 @@ tern.block.define("workflow", {
             path = state.path, path_gen = state.path_gen,
             checkout = state.checkout, busy = state.busy,
             error = state.error, notice = state.notice,
-            skill = state.skill, inspect = state.inspect,
+            skill = state.skill, inspect = state.inspect, pull = state.pull,
             view = state.view, sim = state.sim, carly_open = state.carly_open == true, skill_query = state.skill_query,
             experiment = state.experiment, experiment_status = state.experiment_status,
             experiment_gen = state.experiment_gen or 0,
@@ -859,6 +863,14 @@ tern.block.define("workflow", {
             state.preview, state.error = nil, nil
         elseif action == "save" and state.preview and not is_snapshot(state) then
             save(state, cx)
+        elseif action == "create-pull" and state.pull and not state.pull.url and state.source and not in_work_mode(state) then
+            local request = selected(state, "pull-request", state.skill.slug)
+            request.revision, request.before = state.source.revision, state.pull.before
+            run(state, cx, request, function(result) state.pull = result end)
+        elseif action == "open-pull" and state.pull and state.pull.url then
+            cx:open(state.pull.url)
+        elseif action == "dismiss-pull" then
+            state.pull = nil
         elseif action == "sim-exit" then
             state.view = "flow"
         elseif not state.preview and (action == "sim-grade" or action == "sim-toggle-backup" or action == "sim-step"

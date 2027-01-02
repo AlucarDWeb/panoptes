@@ -4,7 +4,7 @@ A native [Tern](https://stencil.so) plugin for editing and validating agent work
 
 Panoptes reads and writes `.agents/skills/<slug>/SKILL.md` files containing a versioned `panoptes-workflow` block. Workflows stay plain Markdown in your repository—reviewable in pull requests and usable by coding agents without Panoptes open.
 
-Panoptes configures and validates workflows. It does not execute agents, run Git writes, or hold runtime state.
+Panoptes configures and validates workflows. It does not execute agents or hold runtime state, and it never commits to your branch.
 
 ## Features
 
@@ -17,6 +17,7 @@ Panoptes configures and validates workflows. It does not execute agents, run Git
 - **Templates & role presets** — Start from Blank, Feature, Bug fix, By complexity, or Research, with 8 role presets (`step`, `builder`, `reviewer`, `orchestrator`, `coordinator`, `researcher`, `scout`, `auditor`) and up to 8 skill references per step.
 - **Git worktrees & branch snapshots** — Switch between local worktrees or inspect other local branches read-only.
 - **Safe saves** — Previews a unified diff before writing, stages changes through Tern's document API, checks file revisions against external edits, and refuses symlink escapes or path traversal.
+- **Pull request after a save** — Once a workflow is saved, Panoptes asks whether to create a pull request on GitHub. It contains only that workflow file: your branch, index, and other changes stay as they are. While it is open, later saves update it.
 - **Optional Carly assistance** — Ask Carly to propose typed graph patches from a minimized read-only snapshot (no titles, instructions, paths, or repo files are shared). Proposals are validated and require explicit human approval.
 
 ## Requirements
@@ -24,6 +25,7 @@ Panoptes configures and validates workflows. It does not execute agents, run Git
 - **OS:** Linux (tested on Linux x64; macOS is not yet verified)
 - **Tern:** Local Tern session (tested with Tern 1.0.7)
 - **Tools:** `python3` and `git` on `PATH`
+- **Optional pull requests:** an `origin` on github.com, and the [GitHub CLI](https://cli.github.com) signed in with `gh auth login`
 - **Optional harnesses:** `omp`, `pi`, and/or `claude` for live model catalog discovery
 
 ## Installation
@@ -47,6 +49,16 @@ tern plugin link /path/to/panoptes
 ```
 
 Open Panoptes from Tern's command palette with **Open Panoptes**.
+
+## Pull requests
+
+After a save, **Create pull request** pushes the saved file to the branch `panoptes/<slug>` and opens a pull request against the default branch. **Not now** sends nothing.
+
+The saved change also stays in your folder, uncommitted, and Git will not pull over it. Once the pull request is merged, replace your copy with the merged one:
+
+```bash
+rm .agents/skills/<slug>/SKILL.md && git pull
+```
 
 ## Workflow file format
 
@@ -85,6 +97,7 @@ python3 tests/p1.py
 python3 tests/p2.py
 python3 tests/p3.py
 python3 tests/p4.py
+python3 tests/pulls.py
 python3 tests/checkouts.py
 python3 tests/commands.py
 python3 tests/grades.py

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Pull request after a save** — After each save, Panoptes asks whether to create a pull request on GitHub with only the saved workflow. It leaves the branch, index and other files of the checkout as they are, updates the pull request that is already open, and never undoes changes made on GitHub. Needs an `origin` on github.com and the GitHub CLI.
+
 ## 0.1.1 — 2026-12-30
 
 ### Added

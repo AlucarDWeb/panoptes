@@ -22,6 +22,16 @@ def reloaded(t, work, before):
     t.settle()
 
 
+def count_reloads(work):
+    """Note every real reload, outside the watched folder."""
+    with (work / "package" / "host.luau").open("a", encoding="utf-8") as host:
+        host.write(f"""
+tern.on("unload", function()
+    tern.process.run({{ "sh", "-c", "echo x >> '{work / "unloads.log"}'" }}, {{}}, function() end)
+end)
+""")
+
+
 def touch(t, work):
     """Change a file in the plugin's folder, as an agent working on Panoptes would."""
     before = reloads(work)
@@ -38,6 +48,7 @@ def save(t, work, slug):
     t.expect(".pa-notice", "Saved " + slug)
     t.expect(".pa-skill-picker", slug)
     t.expect(".pa-stage", "Saved")
+    t.expect(".pa-pull", "Create a pull request on GitHub")
 
 
 def start(t, package):
@@ -133,6 +144,7 @@ def scenario(delay, drive):
         # The loaded package is also the checkout, as when Panoptes edits its own skills.
         package = work / "package"
         subprocess.run(["git", "init", "-q"], cwd=package, env=env, check=True)
+        subprocess.run(["git", "remote", "add", "origin", "https://github.com/acme/widgets"], cwd=package, env=env, check=True)
         for slug, contents in ((SLUG, expected_v2_bytes()), ("legacy", LEGACY)):
             path = package / ".agents" / "skills" / slug / "SKILL.md"
             path.parent.mkdir(parents=True)
@@ -154,13 +166,7 @@ def scenario(delay, drive):
             sys.exit(1)
         result = operate(request)
 """), "utf-8")
-        # Count real reloads, outside the watched folder.
-        with (package / "host.luau").open("a", encoding="utf-8") as host:
-            host.write(f"""
-tern.on("unload", function()
-    tern.process.run({{ "sh", "-c", "echo x >> '{work / "unloads.log"}'" }}, {{}}, function() end)
-end)
-""")
+        count_reloads(work)
         with serve(work, package, env) as t:
             start(t, package)
             drive(t, work, package, package / ".agents" / "skills" / SLUG / "SKILL.md")
